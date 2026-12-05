@@ -92,34 +92,75 @@ export const firestoreUserRepository: IUserRepository = {
 
     const colRef = collection(services.db, 'users');
     const anchorId = scope.scopeUnitId ?? scope.unidadeId;
-    let q;
 
     if (scope.scopeMode === 'NATIONAL') {
-      q = query(colRef, orderBy('nome', 'asc'));
-    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
-      q = query(
-        colRef,
-        where('provinceIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
-        orderBy('nome', 'asc')
+      const q = query(colRef, orderBy('nome', 'asc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(snapshot.docs.map((d) => mapUserDoc(d.id, d.data(), extractSyncMetadata(d))));
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
       );
-    } else if (scope.scopeMode === 'SUBTREE' && anchorId) {
-      q = query(
-        colRef,
-        where('unidadeAncestorIds', 'array-contains', anchorId),
-        orderBy('nome', 'asc')
-      );
-    } else {
-      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nome', 'asc'));
     }
 
-    return onSnapshot(
-      q,
+    if (scope.scopeMode === 'EXACT' || !anchorId) {
+      const q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nome', 'asc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(snapshot.docs.map((d) => mapUserDoc(d.id, d.data(), extractSyncMetadata(d))));
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      );
+    }
+
+    // SUBTREE ou PROVINCE: junta resultados indexados com utilizadores legados da unidade âncora
+    let primaryItems: AppUser[] = [];
+    let legacyAnchorItems: AppUser[] = [];
+
+    const emitMerged = () => {
+      const map = new Map<string, AppUser>();
+      for (const u of legacyAnchorItems) map.set(u.uid, u);
+      for (const u of primaryItems) map.set(u.uid, u);
+      cb.onData(Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt')));
+    };
+
+    const primaryQuery =
+      scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0
+        ? query(
+            colRef,
+            where('provinceIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
+            orderBy('nome', 'asc')
+          )
+        : query(
+            colRef,
+            where('unidadeAncestorIds', 'array-contains', anchorId),
+            orderBy('nome', 'asc')
+          );
+
+    const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('nome', 'asc'));
+
+    const unsubPrimary = onSnapshot(
+      primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: AppUser[] = snapshot.docs.map((d) =>
-          mapUserDoc(d.id, d.data(), extractSyncMetadata(d))
-        );
-        cb.onData(items);
+        primaryItems = snapshot.docs.map((d) => mapUserDoc(d.id, d.data(), extractSyncMetadata(d)));
+        emitMerged();
       },
       (error) => {
         try {
@@ -129,6 +170,29 @@ export const firestoreUserRepository: IUserRepository = {
         }
       }
     );
+
+    const unsubLegacy = onSnapshot(
+      legacyQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        legacyAnchorItems = snapshot.docs.map((d) =>
+          mapUserDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
+        } catch (wrapped) {
+          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    return () => {
+      unsubPrimary();
+      unsubLegacy();
+    };
   },
 
   async provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string> {
@@ -183,6 +247,17 @@ export const firestoreUserRepository: IUserRepository = {
     const batch = writeBatch(services.db);
 
     try {
+      const auditLogId = appendAuditToBatch(services.db, batch, {
+        acao: 'USER_PROVISION',
+        entidade: 'users',
+        entidadeId: createdUid,
+        unidadeId: input.unidadeId,
+        provinceId: targetUnit.provinceId,
+        unidadeAncestorIds,
+        actor,
+        resumo: `Provisionado: ${input.nome.trim()} (${input.role})`,
+      });
+
       batch.set(doc(services.db, 'users', createdUid), {
         uid: createdUid,
         nome: input.nome.trim(),
@@ -196,19 +271,9 @@ export const firestoreUserRepository: IUserRepository = {
         unidadeAncestorIds,
         estado: input.estado,
         status: input.estado,
+        lastAuditLogId: auditLogId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
-
-      appendAuditToBatch(services.db, batch, {
-        acao: 'USER_PROVISION',
-        entidade: 'users',
-        entidadeId: createdUid,
-        unidadeId: input.unidadeId,
-        provinceId: targetUnit.provinceId,
-        unidadeAncestorIds,
-        actor,
-        resumo: `Provisionado: ${input.nome.trim()} (${input.role})`,
       });
 
       await batch.commit();
@@ -260,6 +325,17 @@ export const firestoreUserRepository: IUserRepository = {
     const batch = writeBatch(services.db);
 
     try {
+      const auditLogId = appendAuditToBatch(services.db, batch, {
+        acao: 'USER_UPDATE',
+        entidade: 'users',
+        entidadeId: input.uid,
+        unidadeId: input.unidadeId,
+        provinceId: targetUnit.provinceId,
+        unidadeAncestorIds,
+        actor,
+        resumo: `Atualização de utilizador: ${input.nome.trim()} -> ${input.role} (${input.estado})`,
+      });
+
       batch.update(doc(services.db, 'users', input.uid), {
         nome: input.nome.trim(),
         role: input.role,
@@ -271,18 +347,8 @@ export const firestoreUserRepository: IUserRepository = {
         unidadeAncestorIds,
         estado: input.estado,
         status: input.estado,
+        lastAuditLogId: auditLogId,
         updatedAt: serverTimestamp(),
-      });
-
-      appendAuditToBatch(services.db, batch, {
-        acao: 'USER_UPDATE',
-        entidade: 'users',
-        entidadeId: input.uid,
-        unidadeId: input.unidadeId,
-        provinceId: targetUnit.provinceId,
-        unidadeAncestorIds,
-        actor,
-        resumo: `Atualização de utilizador: ${input.nome.trim()} -> ${input.role} (${input.estado})`,
       });
 
       await batch.commit();

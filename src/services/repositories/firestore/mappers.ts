@@ -67,6 +67,12 @@ export function mapUnitData(
       ? data.unidadeSuperiorId
       : null;
 
+  const needsTerritorialMigration =
+    !data.provinceId ||
+    !data.tipoUnidade ||
+    !Array.isArray(data.ancestorIds) ||
+    (Boolean(unidadeSuperiorId) && (!Array.isArray(data.ancestorIds) || data.ancestorIds.length === 0));
+
   return {
     id,
     nome: String(data.nome ?? ''),
@@ -87,6 +93,7 @@ export function mapUnitData(
     ancestorIds: Array.isArray(data.ancestorIds) ? data.ancestorIds.map(String) : [],
     coordenadas,
     estado: data.estado === 'Inativa' ? 'Inativa' : 'Ativa',
+    needsTerritorialMigration,
     createdAt: timestampToIso(data.createdAt),
     updatedAt: timestampToIso(data.updatedAt),
     syncMeta,

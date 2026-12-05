@@ -194,8 +194,9 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
             Gestão Territorial de Utilizadores
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            O seu perfil ({ROLE_LABELS[actor.role]}) apenas pode atribuir perfis e âmbitos iguais ou
-            inferiores à sua competência.
+            {actor.isLegacyCompat && actor.scopeMode === 'EXACT'
+              ? 'Conta legada restrita à unidade original (EXACT). Atribuição territorial aguarda revisão do Administrador Nacional.'
+              : `O seu perfil (${ROLE_LABELS[actor.role]}) apenas pode atribuir perfis e âmbitos iguais ou inferiores à sua competência.`}
           </div>
         </div>
         {assignableRoles.length > 0 && (

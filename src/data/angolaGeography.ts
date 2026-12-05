@@ -1,5 +1,15 @@
 import type { AngolaProvince } from '../types/domain';
-import type { Commune, Municipality, Province, ProvinceCode, ProvinceId } from '../types/geography';
+import {
+  PROVINCE_IDS,
+  type Commune,
+  type Municipality,
+  type Province,
+  type ProvinceCode,
+  type ProvinceId,
+} from '../types/geography';
+
+export const TERRITORIAL_SEED_ORIGIN = 'Lei n.º 14/24 (D.R. I Série)';
+export const TERRITORIAL_SEED_VERSION = '2024.14.1';
 
 // Catálogo fixo oficial das 21 Províncias de Angola (Lei n.º 14/24, de 5 de Setembro)
 export const PROVINCES: readonly Province[] = [
@@ -87,6 +97,8 @@ function addSeedMun(
     name,
     isProvincialSeat: isSeat,
     diplomaReferencia,
+    origem: TERRITORIAL_SEED_ORIGIN,
+    versao: TERRITORIAL_SEED_VERSION,
     estado: 'Ativo',
   });
   return id;
@@ -104,6 +116,8 @@ function addSeedCom(
     provinceId,
     name,
     diplomaReferencia,
+    origem: TERRITORIAL_SEED_ORIGIN,
+    versao: TERRITORIAL_SEED_VERSION,
     estado: 'Ativo',
   });
 }
@@ -326,3 +340,119 @@ addSeedMun('cuando', 'Mavinga', true, 'Lei n.º 14/24 (Sede)');
 
 export const OFFICIAL_MUNICIPALITIES_SEED: readonly Municipality[] = SEED_MUNICIPALITIES;
 export const OFFICIAL_COMMUNES_SEED: readonly Commune[] = SEED_COMMUNES;
+
+export interface OfficialCatalogSeedAudit {
+  valid: boolean;
+  errors: string[];
+  stats: {
+    provinces: number;
+    municipalities: number;
+    communes: number;
+  };
+}
+
+export function validateOfficialCatalogSeed(
+  provinces: readonly Province[] = PROVINCES,
+  municipalities: readonly Municipality[] = OFFICIAL_MUNICIPALITIES_SEED,
+  communes: readonly Commune[] = OFFICIAL_COMMUNES_SEED
+): OfficialCatalogSeedAudit {
+  const errors: string[] = [];
+
+  if (provinces.length !== 21) {
+    errors.push(`Número de províncias inválido: esperado 21, encontrado ${provinces.length}.`);
+  }
+
+  const provIdSet = new Set<ProvinceId>();
+  const provCodeSet = new Set<string>();
+  for (const p of provinces) {
+    if (provIdSet.has(p.id)) errors.push(`Província duplicada: ${p.id}.`);
+    if (provCodeSet.has(p.code)) errors.push(`Código de província duplicado: ${p.code}.`);
+    provIdSet.add(p.id);
+    provCodeSet.add(p.code);
+  }
+  for (const requiredId of PROVINCE_IDS) {
+    if (!provIdSet.has(requiredId)) {
+      errors.push(`Província oficial ausente: ${requiredId}.`);
+    }
+  }
+
+  const munById = new Map<string, Municipality>();
+  const munKeys = new Set<string>();
+  const seatCountByProv = new Map<ProvinceId, number>();
+
+  for (const m of municipalities) {
+    if (!provIdSet.has(m.provinceId)) {
+      errors.push(`Município ${m.id} com província inválida: ${m.provinceId}.`);
+    }
+    const expectedId = `${m.provinceId}__${slugifyTerritorialPart(m.name)}`;
+    if (m.id !== expectedId) {
+      errors.push(`ID não determinístico no município ${m.name}: ${m.id} != ${expectedId}.`);
+    }
+    if (munById.has(m.id)) {
+      errors.push(`ID de município duplicado: ${m.id}.`);
+    }
+    const normKey = `${m.provinceId}::${slugifyTerritorialPart(m.name)}`;
+    if (munKeys.has(normKey)) {
+      errors.push(`Município duplicado na província ${m.provinceId}: ${m.name}.`);
+    }
+    munKeys.add(normKey);
+    munById.set(m.id, m);
+    if (m.isProvincialSeat) {
+      seatCountByProv.set(m.provinceId, (seatCountByProv.get(m.provinceId) ?? 0) + 1);
+    }
+  }
+
+  for (const pid of PROVINCE_IDS) {
+    const seats = seatCountByProv.get(pid) ?? 0;
+    if (seats !== 1) {
+      errors.push(`Província ${pid} deve ter exactamente 1 sede registada (encontrado: ${seats}).`);
+    }
+  }
+
+  const comIdSet = new Set<string>();
+  const comKeys = new Set<string>();
+  for (const c of communes) {
+    if (!provIdSet.has(c.provinceId)) {
+      errors.push(`Comuna ${c.id} com província inválida: ${c.provinceId}.`);
+    }
+    const parentMun = munById.get(c.municipalityId);
+    if (!parentMun) {
+      errors.push(`Comuna ${c.id} sem município pai válido: ${c.municipalityId}.`);
+    } else if (parentMun.provinceId !== c.provinceId) {
+      errors.push(
+        `Comuna ${c.id} tem provinceId (${c.provinceId}) diferente do município (${parentMun.provinceId}).`
+      );
+    }
+    const expectedId = `${c.municipalityId}__${slugifyTerritorialPart(c.name)}`;
+    if (c.id !== expectedId) {
+      errors.push(`ID não determinístico na comuna ${c.name}: ${c.id} != ${expectedId}.`);
+    }
+    if (comIdSet.has(c.id)) {
+      errors.push(`ID de comuna duplicado: ${c.id}.`);
+    }
+    const normKey = `${c.municipalityId}::${slugifyTerritorialPart(c.name)}`;
+    if (comKeys.has(normKey)) {
+      errors.push(`Comuna duplicada no município ${c.municipalityId}: ${c.name}.`);
+    }
+    comIdSet.add(c.id);
+    comKeys.add(normKey);
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    stats: {
+      provinces: provinces.length,
+      municipalities: municipalities.length,
+      communes: communes.length,
+    },
+  };
+}
+
+export function assertValidOfficialCatalogSeed(): OfficialCatalogSeedAudit {
+  const audit = validateOfficialCatalogSeed();
+  if (!audit.valid) {
+    throw new Error(`Auditoria da Base Lei n.º 14/24 falhou: ${audit.errors.slice(0, 5).join(' | ')}`);
+  }
+  return audit;
+}

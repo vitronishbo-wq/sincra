@@ -11,6 +11,9 @@ import {
 import {
   OFFICIAL_COMMUNES_SEED,
   OFFICIAL_MUNICIPALITIES_SEED,
+  TERRITORIAL_SEED_ORIGIN,
+  TERRITORIAL_SEED_VERSION,
+  assertValidOfficialCatalogSeed,
   slugifyTerritorialPart,
 } from '../../../data/angolaGeography';
 import type {
@@ -60,6 +63,9 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
             name: String(data.name ?? ''),
             isProvincialSeat: Boolean(data.isProvincialSeat),
             diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+            origem: typeof data.origem === 'string' ? data.origem : undefined,
+            versao: typeof data.versao === 'string' ? data.versao : undefined,
+            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
             estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
             createdAt: timestampToIso(data.createdAt),
             updatedAt: timestampToIso(data.updatedAt),
@@ -98,6 +104,9 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
             provinceId: data.provinceId as ProvinceId,
             name: String(data.name ?? ''),
             diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+            origem: typeof data.origem === 'string' ? data.origem : undefined,
+            versao: typeof data.versao === 'string' ? data.versao : undefined,
+            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
             estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
             createdAt: timestampToIso(data.createdAt),
             updatedAt: timestampToIso(data.updatedAt),
@@ -139,6 +148,9 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
             actorUid: String(data.actorUid ?? ''),
             actorRole: String(data.actorRole ?? ''),
             diplomaReferencia: String(data.diplomaReferencia ?? ''),
+            origem: typeof data.origem === 'string' ? data.origem : undefined,
+            versao: typeof data.versao === 'string' ? data.versao : undefined,
+            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
             resumo: String(data.resumo ?? ''),
             dataHora: String(data.dataHora ?? ''),
             createdAt: timestampToIso(data.createdAt),
@@ -179,11 +191,17 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
     const batch = writeBatch(services.db);
 
     try {
+      const origem = input.origem?.trim() || TERRITORIAL_SEED_ORIGIN;
+      const versao = input.versao?.trim() || TERRITORIAL_SEED_VERSION;
+
       batch.set(doc(services.db, 'municipalities', munId), {
         provinceId: input.provinceId,
         name: cleanName,
         isProvincialSeat: input.isProvincialSeat,
         diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
         estado: input.estado,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -197,6 +215,9 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
         actorUid: actor.uid,
         actorRole: actor.role,
         diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
         resumo: `Município oficial registado: ${cleanName} (${cleanDiploma})`,
         dataHora: nowIso,
         createdAt: serverTimestamp(),
@@ -289,11 +310,17 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
     const batch = writeBatch(services.db);
 
     try {
+      const origem = input.origem?.trim() || TERRITORIAL_SEED_ORIGIN;
+      const versao = input.versao?.trim() || TERRITORIAL_SEED_VERSION;
+
       batch.set(doc(services.db, 'communes', comId), {
         municipalityId: input.municipalityId,
         provinceId: input.provinceId,
         name: cleanName,
         diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
         estado: input.estado,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -307,6 +334,9 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
         actorUid: actor.uid,
         actorRole: actor.role,
         diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
         resumo: `Comuna oficial registada: ${cleanName} (${cleanDiploma})`,
         dataHora: nowIso,
         createdAt: serverTimestamp(),
@@ -385,20 +415,42 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
     actor: ActorContext
   ): Promise<{ municipalities: number; communes: number }> {
     assertNationalAdmin(actor);
+    assertValidOfficialCatalogSeed();
+
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
 
     try {
+      const nowIso = new Date().toISOString();
       const [existingMunsSnap, existingComsSnap] = await Promise.all([
         getDocs(collection(services.db, 'municipalities')),
         getDocs(collection(services.db, 'communes')),
       ]);
 
-      const existingMunIds = new Set(existingMunsSnap.docs.map((d) => d.id));
-      const existingComIds = new Set(existingComsSnap.docs.map((d) => d.id));
+      const existingMunsMap = new Map(existingMunsSnap.docs.map((d) => [d.id, d.data()]));
+      const existingComsMap = new Map(existingComsSnap.docs.map((d) => [d.id, d.data()]));
 
-      const missingMuns = OFFICIAL_MUNICIPALITIES_SEED.filter((m) => !existingMunIds.has(m.id));
-      const missingComs = OFFICIAL_COMMUNES_SEED.filter((c) => !existingComIds.has(c.id));
+      const missingMuns = OFFICIAL_MUNICIPALITIES_SEED.filter((m) => !existingMunsMap.has(m.id));
+      const metadataBackfillMuns = OFFICIAL_MUNICIPALITIES_SEED.filter((m) => {
+        const existing = existingMunsMap.get(m.id);
+        return (
+          existing &&
+          (existing.versao !== TERRITORIAL_SEED_VERSION ||
+            !existing.origem ||
+            !existing.dataImportacao)
+        );
+      });
+
+      const missingComs = OFFICIAL_COMMUNES_SEED.filter((c) => !existingComsMap.has(c.id));
+      const metadataBackfillComs = OFFICIAL_COMMUNES_SEED.filter((c) => {
+        const existing = existingComsMap.get(c.id);
+        return (
+          existing &&
+          (existing.versao !== TERRITORIAL_SEED_VERSION ||
+            !existing.origem ||
+            !existing.dataImportacao)
+        );
+      });
 
       const operations: Array<() => Promise<void>> = [];
       const CHUNK_SIZE = 400;
@@ -413,8 +465,27 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
               name: mun.name,
               isProvincialSeat: mun.isProvincialSeat,
               diplomaReferencia: mun.diplomaReferencia,
+              origem: mun.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: mun.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
               estado: mun.estado,
               createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        });
+      }
+
+      for (let i = 0; i < metadataBackfillMuns.length; i += CHUNK_SIZE) {
+        const chunk = metadataBackfillMuns.slice(i, i + CHUNK_SIZE);
+        operations.push(async () => {
+          const batch = writeBatch(services.db);
+          for (const mun of chunk) {
+            batch.update(doc(services.db, 'municipalities', mun.id), {
+              origem: mun.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: mun.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
               updatedAt: serverTimestamp(),
             });
           }
@@ -432,8 +503,27 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
               provinceId: com.provinceId,
               name: com.name,
               diplomaReferencia: com.diplomaReferencia,
+              origem: com.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: com.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
               estado: com.estado,
               createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        });
+      }
+
+      for (let i = 0; i < metadataBackfillComs.length; i += CHUNK_SIZE) {
+        const chunk = metadataBackfillComs.slice(i, i + CHUNK_SIZE);
+        operations.push(async () => {
+          const batch = writeBatch(services.db);
+          for (const com of chunk) {
+            batch.update(doc(services.db, 'communes', com.id), {
+              origem: com.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: com.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
               updatedAt: serverTimestamp(),
             });
           }
@@ -445,10 +535,14 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
         await run();
       }
 
-      if (missingMuns.length > 0 || missingComs.length > 0) {
+      if (
+        missingMuns.length > 0 ||
+        missingComs.length > 0 ||
+        metadataBackfillMuns.length > 0 ||
+        metadataBackfillComs.length > 0
+      ) {
         const logBatch = writeBatch(services.db);
         const logId = generateDocId('catlog');
-        const nowIso = new Date().toISOString();
         logBatch.set(doc(services.db, 'territorial_catalog_logs', logId), {
           acao: 'CATALOG_SEED',
           entidade: 'municipalities',
@@ -457,7 +551,10 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
           actorUid: actor.uid,
           actorRole: actor.role,
           diplomaReferencia: 'Lei n.º 14/24',
-          resumo: `Carga oficial Lei 14/24: +${missingMuns.length} municípios, +${missingComs.length} comunas`,
+          origem: TERRITORIAL_SEED_ORIGIN,
+          versao: TERRITORIAL_SEED_VERSION,
+          dataImportacao: nowIso,
+          resumo: `Carga oficial Lei 14/24 (v${TERRITORIAL_SEED_VERSION}): +${missingMuns.length} municípios, +${missingComs.length} comunas`,
           dataHora: nowIso,
           createdAt: serverTimestamp(),
         });
@@ -468,7 +565,7 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
           unidadeId: actor.unidadeId,
           provinceId: 'luanda',
           actor,
-          resumo: `Sementeira oficial Lei 14/24: ${missingMuns.length} municípios e ${missingComs.length} comunas`,
+          resumo: `Sementeira oficial Lei 14/24 (${TERRITORIAL_SEED_VERSION}): ${missingMuns.length} municípios e ${missingComs.length} comunas`,
         });
         await logBatch.commit();
       }

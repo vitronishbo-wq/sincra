@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run src/__tests__/sincra.test.ts",
     "test:rules": "vitest run firestore.rules.test.ts",
     "lint:rules": "eslint firestore.rules"
   },

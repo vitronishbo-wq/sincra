@@ -97,6 +97,7 @@ export interface Unit {
   ancestorIds: string[];
   coordenadas: UnitCoordinates | null;
   estado: UnitStatus;
+  needsTerritorialMigration?: boolean;
   createdAt: string;
   updatedAt: string;
   syncMeta: SyncMetadata;
@@ -157,6 +158,7 @@ export interface AppUser {
   provinceIds?: ProvinceId[];
   status?: UserStatus;
   estado: UserStatus;
+  lastAuditLogId?: string;
   createdAt: string;
   updatedAt: string;
   syncMeta: SyncMetadata;

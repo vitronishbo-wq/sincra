@@ -21,8 +21,11 @@ export function isCriticalMovementBlockedOffline(type: MovementType, isOnline: b
 
 /**
  * Resolve o perfil e âmbito territorial a partir do documento /users/{uid}.
- * REGRA CRÍTICA: Nunca atribui âmbito NATIONAL automaticamente a utilizadores
- * com perfil legado ('Administrador' ou 'Auditor').
+ * REGRA CRÍTICA (Segurança):
+ * - Nunca atribui NATIONAL automaticamente a perfis legados ('Administrador' / 'Auditor').
+ * - Nunca infere nem atribui automaticamente PROVINCE ou SUBTREE a contas legadas
+ *   sem vínculo territorial explicitamente validado no documento; ficam restritas a
+ *   EXACT na sua unidade original até atribuição explícita por ADMIN_NACIONAL.
  */
 export function resolveTerritorialScope(
   user: Pick<
@@ -31,13 +34,21 @@ export function resolveTerritorialScope(
   >,
   unitProvinceFallback?: ProvinceId
 ): TerritorialScope {
-  const fallbackProvs: ProvinceId[] =
-    user.provinceIds && user.provinceIds.length > 0
-      ? user.provinceIds
-      : unitProvinceFallback
-        ? [unitProvinceFallback]
-        : [];
+  const explicitProvs: ProvinceId[] =
+    user.provinceIds && user.provinceIds.length > 0 ? user.provinceIds : [];
   const unitAnchor = user.scopeUnitId ?? user.unidadeId ?? null;
+  const fallbackProvs: ProvinceId[] =
+    explicitProvs.length > 0 ? explicitProvs : unitProvinceFallback ? [unitProvinceFallback] : [];
+
+  const hasExplicitValidatedProvinceScope =
+    user.scopeType === 'PROVINCE' &&
+    user.scopeMode === 'SUBTREE' &&
+    explicitProvs.length > 0;
+
+  const hasExplicitValidatedUnitScope =
+    user.scopeType === 'UNIT' &&
+    (user.scopeMode === 'EXACT' || user.scopeMode === 'SUBTREE') &&
+    Boolean(user.scopeUnitId);
 
   switch (user.role) {
     case 'ADMIN_NACIONAL': {
@@ -52,18 +63,40 @@ export function resolveTerritorialScope(
           provinceIds: [],
         };
       }
+      if (hasExplicitValidatedProvinceScope) {
+        return {
+          role: 'ADMIN_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: false,
+          scopeType: 'PROVINCE',
+          scopeMode: 'SUBTREE',
+          scopeUnitId: unitAnchor,
+          provinceIds: explicitProvs,
+        };
+      }
       return {
-        role: 'ADMIN_PROVINCIAL',
+        role: 'ADMIN_MUNICIPAL',
         rawRole: user.role,
         isLegacyCompat: false,
-        scopeType: user.scopeType === 'UNIT' ? 'UNIT' : 'PROVINCE',
-        scopeMode: user.scopeMode === 'EXACT' ? 'EXACT' : 'SUBTREE',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
         scopeUnitId: unitAnchor,
         provinceIds: fallbackProvs,
       };
     }
 
     case 'ADMIN_PROVINCIAL':
+      if (explicitProvs.length === 0) {
+        return {
+          role: 'ADMIN_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: false,
+          scopeType: 'UNIT',
+          scopeMode: 'EXACT',
+          scopeUnitId: unitAnchor,
+          provinceIds: fallbackProvs,
+        };
+      }
       return {
         role: 'ADMIN_PROVINCIAL',
         rawRole: user.role,
@@ -71,7 +104,7 @@ export function resolveTerritorialScope(
         scopeType: 'PROVINCE',
         scopeMode: 'SUBTREE',
         scopeUnitId: unitAnchor,
-        provinceIds: fallbackProvs,
+        provinceIds: explicitProvs,
       };
 
     case 'ADMIN_MUNICIPAL':
@@ -80,7 +113,7 @@ export function resolveTerritorialScope(
         rawRole: user.role,
         isLegacyCompat: false,
         scopeType: 'UNIT',
-        scopeMode: 'SUBTREE',
+        scopeMode: user.scopeMode === 'EXACT' ? 'EXACT' : 'SUBTREE',
         scopeUnitId: unitAnchor,
         provinceIds: fallbackProvs,
       };
@@ -109,6 +142,39 @@ export function resolveTerritorialScope(
           provinceIds: [],
         };
       }
+      if (hasExplicitValidatedProvinceScope) {
+        return {
+          role: 'AUDITOR_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: false,
+          scopeType: 'PROVINCE',
+          scopeMode: 'SUBTREE',
+          scopeUnitId: unitAnchor,
+          provinceIds: explicitProvs,
+        };
+      }
+      return {
+        role: 'AUDITOR_PROVINCIAL',
+        rawRole: user.role,
+        isLegacyCompat: false,
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: unitAnchor,
+        provinceIds: fallbackProvs,
+      };
+
+    case 'AUDITOR_PROVINCIAL':
+      if (explicitProvs.length === 0) {
+        return {
+          role: 'AUDITOR_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: false,
+          scopeType: 'UNIT',
+          scopeMode: 'EXACT',
+          scopeUnitId: unitAnchor,
+          provinceIds: fallbackProvs,
+        };
+      }
       return {
         role: 'AUDITOR_PROVINCIAL',
         rawRole: user.role,
@@ -116,37 +182,76 @@ export function resolveTerritorialScope(
         scopeType: 'PROVINCE',
         scopeMode: 'SUBTREE',
         scopeUnitId: unitAnchor,
-        provinceIds: fallbackProvs,
+        provinceIds: explicitProvs,
       };
 
-    case 'AUDITOR_PROVINCIAL':
+    // Auditor legado sem vínculo explícito validado -> restrito a EXACT na unidade original
     case 'Auditor':
+      if (hasExplicitValidatedProvinceScope) {
+        return {
+          role: 'AUDITOR_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: true,
+          scopeType: 'PROVINCE',
+          scopeMode: 'SUBTREE',
+          scopeUnitId: unitAnchor,
+          provinceIds: explicitProvs,
+        };
+      }
+      if (hasExplicitValidatedUnitScope) {
+        return {
+          role: 'AUDITOR_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: true,
+          scopeType: 'UNIT',
+          scopeMode: user.scopeMode as ScopeMode,
+          scopeUnitId: unitAnchor,
+          provinceIds: fallbackProvs,
+        };
+      }
       return {
         role: 'AUDITOR_PROVINCIAL',
         rawRole: user.role,
-        isLegacyCompat: user.role === 'Auditor',
-        scopeType: 'PROVINCE',
-        scopeMode: 'SUBTREE',
-        scopeUnitId: unitAnchor,
-        provinceIds: fallbackProvs,
+        isLegacyCompat: true,
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: user.unidadeId ?? unitAnchor,
+        provinceIds: [],
       };
 
-    // Administrador legado: nunca é promovido automaticamente para NATIONAL
+    // Administrador legado sem vínculo explícito validado -> restrito a EXACT na unidade original
     case 'Administrador':
     default:
+      if (hasExplicitValidatedProvinceScope) {
+        return {
+          role: 'ADMIN_PROVINCIAL',
+          rawRole: user.role,
+          isLegacyCompat: true,
+          scopeType: 'PROVINCE',
+          scopeMode: 'SUBTREE',
+          scopeUnitId: unitAnchor,
+          provinceIds: explicitProvs,
+        };
+      }
+      if (hasExplicitValidatedUnitScope) {
+        return {
+          role: 'ADMIN_MUNICIPAL',
+          rawRole: user.role,
+          isLegacyCompat: true,
+          scopeType: 'UNIT',
+          scopeMode: user.scopeMode as ScopeMode,
+          scopeUnitId: unitAnchor,
+          provinceIds: fallbackProvs,
+        };
+      }
       return {
-        role: 'ADMIN_PROVINCIAL',
+        role: 'ADMIN_MUNICIPAL',
         rawRole: user.role,
         isLegacyCompat: true,
-        scopeType:
-          user.scopeType && user.scopeType !== 'NATIONAL'
-            ? user.scopeType
-            : fallbackProvs.length > 0
-              ? 'PROVINCE'
-              : 'UNIT',
-        scopeMode: user.scopeMode === 'EXACT' ? 'EXACT' : 'SUBTREE',
-        scopeUnitId: unitAnchor,
-        provinceIds: fallbackProvs,
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: user.unidadeId ?? unitAnchor,
+        provinceIds: [],
       };
   }
 }
@@ -211,8 +316,11 @@ export function isUnitWithinScope(
 }
 
 export function getAssignableRolesForCreator(
-  creator: Pick<ActorContext, 'role' | 'scopeMode'>
+  creator: Pick<ActorContext, 'role' | 'scopeMode' | 'isLegacyCompat'>
 ): RoleCode[] {
+  if (creator.isLegacyCompat && creator.scopeMode === 'EXACT') {
+    return [];
+  }
   if (creator.role === 'ADMIN_NACIONAL' && creator.scopeMode === 'NATIONAL') {
     return [
       'ADMIN_NACIONAL',
@@ -223,10 +331,10 @@ export function getAssignableRolesForCreator(
       'AUDITOR_PROVINCIAL',
     ];
   }
-  if (creator.role === 'ADMIN_PROVINCIAL') {
+  if (creator.role === 'ADMIN_PROVINCIAL' && creator.scopeMode === 'SUBTREE') {
     return ['ADMIN_MUNICIPAL', 'OPERADOR', 'AUDITOR_PROVINCIAL'];
   }
-  if (creator.role === 'ADMIN_MUNICIPAL') {
+  if (creator.role === 'ADMIN_MUNICIPAL' && creator.scopeMode === 'SUBTREE') {
     return ['OPERADOR'];
   }
   return [];

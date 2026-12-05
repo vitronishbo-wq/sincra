@@ -132,7 +132,13 @@ export function UnitsPage({
   }, [filtered, selectedUnitId, units]);
 
   const legacyNeedingMigration = useMemo(
-    () => units.filter((u) => !u.tipoUnidade || (u.unidadeSuperiorId && u.ancestorIds.length === 0)).length,
+    () =>
+      units.filter(
+        (u) =>
+          u.needsTerritorialMigration ||
+          !u.tipoUnidade ||
+          (u.unidadeSuperiorId && u.ancestorIds.length === 0)
+      ).length,
     [units]
   );
 

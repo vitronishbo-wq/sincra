@@ -69,6 +69,9 @@ export interface Municipality {
   name: string;
   isProvincialSeat: boolean;
   diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
+  dataImportacao?: string;
   estado: CatalogItemStatus;
   createdAt?: string;
   updatedAt?: string;
@@ -81,6 +84,9 @@ export interface Commune {
   provinceId: ProvinceId;
   name: string;
   diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
+  dataImportacao?: string;
   estado: CatalogItemStatus;
   createdAt?: string;
   updatedAt?: string;
@@ -92,6 +98,8 @@ export interface CreateMunicipalityInput {
   name: string;
   isProvincialSeat: boolean;
   diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
   estado: CatalogItemStatus;
 }
 
@@ -104,6 +112,8 @@ export interface CreateCommuneInput {
   municipalityId: string;
   name: string;
   diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
   estado: CatalogItemStatus;
 }
 
@@ -127,6 +137,9 @@ export interface TerritorialCatalogLog {
   actorUid: string;
   actorRole: string;
   diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
+  dataImportacao?: string;
   resumo: string;
   dataHora: string;
   createdAt: string;

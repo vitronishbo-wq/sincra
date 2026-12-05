@@ -61,34 +61,82 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
 
     const colRef = collection(services.db, 'personnel');
     const anchorId = scope.scopeUnitId ?? scope.unidadeId;
-    let q;
 
     if (scope.scopeMode === 'NATIONAL') {
-      q = query(colRef, orderBy('nomeCompleto', 'asc'));
-    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
-      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nomeCompleto', 'asc'));
-    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
-      q = query(
-        colRef,
-        where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
-        orderBy('nomeCompleto', 'asc')
-      );
-    } else {
-      q = query(
-        colRef,
-        where('unidadeAncestorIds', 'array-contains', anchorId),
-        orderBy('nomeCompleto', 'asc')
+      const q = query(colRef, orderBy('nomeCompleto', 'asc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(
+            snapshot.docs.map((d) => mapPersonnelDoc(d.id, d.data(), extractSyncMetadata(d)))
+          );
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
       );
     }
 
-    return onSnapshot(
-      q,
+    if (scope.scopeMode === 'EXACT' || !anchorId) {
+      const q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nomeCompleto', 'asc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(
+            snapshot.docs.map((d) => mapPersonnelDoc(d.id, d.data(), extractSyncMetadata(d)))
+          );
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      );
+    }
+
+    let primaryItems: Personnel[] = [];
+    let legacyAnchorItems: Personnel[] = [];
+
+    const emitMerged = () => {
+      const map = new Map<string, Personnel>();
+      for (const item of legacyAnchorItems) map.set(item.id, item);
+      for (const item of primaryItems) map.set(item.id, item);
+      cb.onData(
+        Array.from(map.values()).sort((a, b) => a.nomeCompleto.localeCompare(b.nomeCompleto, 'pt'))
+      );
+    };
+
+    const primaryQuery =
+      scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0
+        ? query(
+            colRef,
+            where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
+            orderBy('nomeCompleto', 'asc')
+          )
+        : query(
+            colRef,
+            where('unidadeAncestorIds', 'array-contains', anchorId),
+            orderBy('nomeCompleto', 'asc')
+          );
+
+    const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('nomeCompleto', 'asc'));
+
+    const unsubPrimary = onSnapshot(
+      primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Personnel[] = snapshot.docs.map((d) =>
+        primaryItems = snapshot.docs.map((d) =>
           mapPersonnelDoc(d.id, d.data(), extractSyncMetadata(d))
         );
-        cb.onData(items);
+        emitMerged();
       },
       (error) => {
         try {
@@ -98,6 +146,29 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         }
       }
     );
+
+    const unsubLegacy = onSnapshot(
+      legacyQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        legacyAnchorItems = snapshot.docs.map((d) =>
+          mapPersonnelDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
+        } catch (wrapped) {
+          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    return () => {
+      unsubPrimary();
+      unsubLegacy();
+    };
   },
 
   async create(

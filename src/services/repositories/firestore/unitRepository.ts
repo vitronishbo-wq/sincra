@@ -8,7 +8,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { provinceIdToLegacyName } from '../../../data/angolaGeography';
+import { PROVINCE_BY_ID, provinceIdToLegacyName } from '../../../data/angolaGeography';
 import type {
   ActorContext,
   CreateUnitInput,
@@ -129,16 +129,76 @@ export const firestoreUnitRepository: IUnitRepository = {
       };
     }
 
-    const q =
-      scope.scopeMode !== 'NATIONAL' &&
-      scope.scopeType === 'PROVINCE' &&
-      scope.provinceIds.length > 0
-        ? query(
-            colRef,
-            where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
-            orderBy('nome', 'asc')
-          )
-        : query(colRef, orderBy('nome', 'asc'));
+    if (scope.scopeMode !== 'NATIONAL' && scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
+      const legacyProvNames = Array.from(
+        new Set(
+          scope.provinceIds.flatMap((pid) => {
+            const prov = PROVINCE_BY_ID.get(pid);
+            return prov ? [prov.name, prov.legacyName] : [];
+          })
+        )
+      ).slice(0, 10);
+
+      let primaryUnits: Unit[] = [];
+      let legacyUnits: Unit[] = [];
+
+      const emitMerged = () => {
+        const map = new Map<string, Unit>();
+        for (const u of legacyUnits) map.set(u.id, u);
+        for (const u of primaryUnits) map.set(u.id, u);
+        cb.onData(Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt')));
+      };
+
+      const qPrimary = query(
+        colRef,
+        where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
+        orderBy('nome', 'asc')
+      );
+      const unsubPrimary = onSnapshot(
+        qPrimary,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          primaryUnits = snapshot.docs.map((d) => mapUnitData(d.id, d.data(), extractSyncMetadata(d)));
+          emitMerged();
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      );
+
+      let unsubLegacy = () => {};
+      if (legacyProvNames.length > 0) {
+        const qLegacy = query(colRef, where('provincia', 'in', legacyProvNames));
+        unsubLegacy = onSnapshot(
+          qLegacy,
+          { includeMetadataChanges: true },
+          (snapshot) => {
+            legacyUnits = snapshot.docs.map((d) =>
+              mapUnitData(d.id, d.data(), extractSyncMetadata(d))
+            );
+            emitMerged();
+          },
+          (error) => {
+            try {
+              handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
+            } catch (wrapped) {
+              cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+            }
+          }
+        );
+      }
+
+      return () => {
+        unsubPrimary();
+        unsubLegacy();
+      };
+    }
+
+    const q = query(colRef, orderBy('nome', 'asc'));
 
     return onSnapshot(
       q,

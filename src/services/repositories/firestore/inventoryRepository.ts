@@ -70,34 +70,76 @@ export const firestoreInventoryRepository: IInventoryRepository = {
 
     const colRef = collection(services.db, 'inventory');
     const anchorId = scope.scopeUnitId ?? scope.unidadeId;
-    let q;
 
     if (scope.scopeMode === 'NATIONAL') {
-      q = query(colRef, orderBy('updatedAt', 'desc'));
-    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
-      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('updatedAt', 'desc'));
-    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
-      q = query(
-        colRef,
-        where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
-        orderBy('updatedAt', 'desc')
-      );
-    } else {
-      q = query(
-        colRef,
-        where('unidadeAncestorIds', 'array-contains', anchorId),
-        orderBy('updatedAt', 'desc')
+      const q = query(colRef, orderBy('updatedAt', 'desc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(snapshot.docs.map((d) => mapAssetDoc(d.id, d.data(), extractSyncMetadata(d))));
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
       );
     }
 
-    return onSnapshot(
-      q,
+    if (scope.scopeMode === 'EXACT' || !anchorId) {
+      const q = query(colRef, where('unidadeId', '==', anchorId), orderBy('updatedAt', 'desc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(snapshot.docs.map((d) => mapAssetDoc(d.id, d.data(), extractSyncMetadata(d))));
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
+      );
+    }
+
+    let primaryItems: Asset[] = [];
+    let legacyAnchorItems: Asset[] = [];
+
+    const emitMerged = () => {
+      const map = new Map<string, Asset>();
+      for (const item of legacyAnchorItems) map.set(item.id, item);
+      for (const item of primaryItems) map.set(item.id, item);
+      cb.onData(
+        Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      );
+    };
+
+    const primaryQuery =
+      scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0
+        ? query(
+            colRef,
+            where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
+            orderBy('updatedAt', 'desc')
+          )
+        : query(
+            colRef,
+            where('unidadeAncestorIds', 'array-contains', anchorId),
+            orderBy('updatedAt', 'desc')
+          );
+
+    const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('updatedAt', 'desc'));
+
+    const unsubPrimary = onSnapshot(
+      primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Asset[] = snapshot.docs.map((d) =>
-          mapAssetDoc(d.id, d.data(), extractSyncMetadata(d))
-        );
-        cb.onData(items);
+        primaryItems = snapshot.docs.map((d) => mapAssetDoc(d.id, d.data(), extractSyncMetadata(d)));
+        emitMerged();
       },
       (error) => {
         try {
@@ -107,6 +149,29 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         }
       }
     );
+
+    const unsubLegacy = onSnapshot(
+      legacyQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        legacyAnchorItems = snapshot.docs.map((d) =>
+          mapAssetDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
+        } catch (wrapped) {
+          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+
+    return () => {
+      unsubPrimary();
+      unsubLegacy();
+    };
   },
 
   async create(

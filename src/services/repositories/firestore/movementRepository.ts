@@ -79,47 +79,113 @@ export const firestoreMovementRepository: IMovementRepository = {
 
     const colRef = collection(services.db, 'movements');
     const anchorId = scope.scopeUnitId ?? scope.unidadeId;
-    let q;
 
     if (scope.scopeMode === 'NATIONAL') {
-      q = query(colRef, orderBy('createdAt', 'desc'));
-    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
-      q = query(
-        colRef,
-        where('unitScopeIds', 'array-contains', anchorId),
-        orderBy('createdAt', 'desc')
-      );
-    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
-      q = query(
-        colRef,
-        where('provinceScopeIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
-        orderBy('createdAt', 'desc')
-      );
-    } else {
-      q = query(
-        colRef,
-        where('ancestorScopeIds', 'array-contains', anchorId),
-        orderBy('createdAt', 'desc')
+      const q = query(colRef, orderBy('createdAt', 'desc'));
+      return onSnapshot(
+        q,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          cb.onData(
+            snapshot.docs.map((d) => mapMovementDoc(d.id, d.data(), extractSyncMetadata(d)))
+          );
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, 'movements', services.auth);
+          } catch (wrapped) {
+            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+          }
+        }
       );
     }
 
-    return onSnapshot(
-      q,
+    let primaryItems: Movement[] = [];
+    let legacyOriginItems: Movement[] = [];
+    let legacyDestItems: Movement[] = [];
+
+    const emitMerged = () => {
+      const map = new Map<string, Movement>();
+      for (const m of legacyOriginItems) map.set(m.id, m);
+      for (const m of legacyDestItems) map.set(m.id, m);
+      for (const m of primaryItems) map.set(m.id, m);
+      cb.onData(
+        Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    };
+
+    const primaryQuery =
+      scope.scopeMode === 'EXACT' || !anchorId
+        ? query(
+            colRef,
+            where('unitScopeIds', 'array-contains', anchorId),
+            orderBy('createdAt', 'desc')
+          )
+        : scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0
+          ? query(
+              colRef,
+              where('provinceScopeIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
+              orderBy('createdAt', 'desc')
+            )
+          : query(
+              colRef,
+              where('ancestorScopeIds', 'array-contains', anchorId),
+              orderBy('createdAt', 'desc')
+            );
+
+    const onErr = (error: unknown) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'movements', services.auth);
+      } catch (wrapped) {
+        cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    };
+
+    const unsubPrimary = onSnapshot(
+      primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Movement[] = snapshot.docs.map((d) =>
+        primaryItems = snapshot.docs.map((d) =>
           mapMovementDoc(d.id, d.data(), extractSyncMetadata(d))
         );
-        cb.onData(items);
+        emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'movements', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
+
+    const unsubLegacyOrig = anchorId
+      ? onSnapshot(
+          query(colRef, where('unidadeOrigemId', '==', anchorId)),
+          { includeMetadataChanges: true },
+          (snapshot) => {
+            legacyOriginItems = snapshot.docs.map((d) =>
+              mapMovementDoc(d.id, d.data(), extractSyncMetadata(d))
+            );
+            emitMerged();
+          },
+          onErr
+        )
+      : () => {};
+
+    const unsubLegacyDest = anchorId
+      ? onSnapshot(
+          query(colRef, where('unidadeDestinoId', '==', anchorId)),
+          { includeMetadataChanges: true },
+          (snapshot) => {
+            legacyDestItems = snapshot.docs.map((d) =>
+              mapMovementDoc(d.id, d.data(), extractSyncMetadata(d))
+            );
+            emitMerged();
+          },
+          onErr
+        )
+      : () => {};
+
+    return () => {
+      unsubPrimary();
+      unsubLegacyOrig();
+      unsubLegacyDest();
+    };
   },
 
   async registerMovement(

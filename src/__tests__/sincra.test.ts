@@ -3,10 +3,15 @@ import {
   OFFICIAL_COMMUNES_SEED,
   OFFICIAL_MUNICIPALITIES_SEED,
   PROVINCES,
+  TERRITORIAL_SEED_ORIGIN,
+  TERRITORIAL_SEED_VERSION,
+  assertValidOfficialCatalogSeed,
   normalizeProvinceId,
   provinceIdToLegacyName,
+  validateOfficialCatalogSeed,
 } from '../data/angolaGeography';
 import { MOCK_TERRITORIAL_UNITS } from '../data/mockSincraData';
+import { mapUnitData } from '../services/repositories/firestore/mappers';
 import {
   ANGOLA_PROVINCES,
   type ActorContext,
@@ -177,11 +182,34 @@ describe('SINCRA — Geografia Oficial Lei n.º 14/24 (21 Províncias)', () => {
 
     expect(OFFICIAL_MUNICIPALITIES_SEED.length).toBeGreaterThanOrEqual(21);
     expect(OFFICIAL_COMMUNES_SEED.length).toBeGreaterThan(20);
+
+    const audit = assertValidOfficialCatalogSeed();
+    expect(audit.valid).toBe(true);
+    expect(audit.stats.provinces).toBe(21);
+    expect(audit.stats.municipalities).toBe(OFFICIAL_MUNICIPALITIES_SEED.length);
+    expect(audit.stats.communes).toBe(OFFICIAL_COMMUNES_SEED.length);
+
+    for (const mun of OFFICIAL_MUNICIPALITIES_SEED) {
+      expect(mun.origem).toBe(TERRITORIAL_SEED_ORIGIN);
+      expect(mun.versao).toBe(TERRITORIAL_SEED_VERSION);
+    }
+    for (const com of OFFICIAL_COMMUNES_SEED) {
+      expect(com.origem).toBe(TERRITORIAL_SEED_ORIGIN);
+      expect(com.versao).toBe(TERRITORIAL_SEED_VERSION);
+    }
+
+    const dupAudit = validateOfficialCatalogSeed(
+      PROVINCES,
+      [...OFFICIAL_MUNICIPALITIES_SEED, OFFICIAL_MUNICIPALITIES_SEED[0]],
+      OFFICIAL_COMMUNES_SEED
+    );
+    expect(dupAudit.valid).toBe(false);
+    expect(dupAudit.errors.length).toBeGreaterThan(0);
   });
 });
 
 describe('SINCRA — Perfis Territoriais (6 Níveis), Compatibilidade Legada e Hierarquia', () => {
-  it('NUNCA promove utilizadores legados (Administrador / Auditor) para NATIONAL automaticamente', () => {
+  it('restringe contas legadas (Administrador / Auditor) sem vínculo explícito a EXACT e nunca promove a NATIONAL/PROVINCE', () => {
     const legacyAdmin: AppUser = {
       uid: 'leg-adm',
       nome: 'Admin Legado',
@@ -194,11 +222,13 @@ describe('SINCRA — Perfis Territoriais (6 Níveis), Compatibilidade Legada e H
       syncMeta: CONFIRMED,
     };
     const resolvedAdmin = resolveTerritorialScope(legacyAdmin, 'luanda');
-    expect(resolvedAdmin.role).toBe('ADMIN_PROVINCIAL');
-    expect(resolvedAdmin.scopeMode).toBe('SUBTREE');
-    expect(resolvedAdmin.scopeType).toBe('PROVINCE');
-    expect(resolvedAdmin.provinceIds).toEqual(['luanda']);
+    expect(resolvedAdmin.role).toBe('ADMIN_MUNICIPAL');
+    expect(resolvedAdmin.scopeMode).toBe('EXACT');
+    expect(resolvedAdmin.scopeType).toBe('UNIT');
+    expect(resolvedAdmin.scopeUnitId).toBe('unit-luanda');
+    expect(resolvedAdmin.provinceIds).toEqual([]);
     expect(resolvedAdmin.isLegacyCompat).toBe(true);
+    expect(getAssignableRolesForCreator(resolvedAdmin)).toEqual([]);
 
     const legacyAuditor: AppUser = {
       ...legacyAdmin,
@@ -207,9 +237,25 @@ describe('SINCRA — Perfis Territoriais (6 Níveis), Compatibilidade Legada e H
     };
     const resolvedAud = resolveTerritorialScope(legacyAuditor, 'luanda');
     expect(resolvedAud.role).toBe('AUDITOR_PROVINCIAL');
-    expect(resolvedAud.scopeMode).toBe('SUBTREE');
-    expect(resolvedAud.scopeType).toBe('PROVINCE');
+    expect(resolvedAud.scopeMode).toBe('EXACT');
+    expect(resolvedAud.scopeType).toBe('UNIT');
+    expect(resolvedAud.scopeUnitId).toBe('unit-luanda');
+    expect(resolvedAud.provinceIds).toEqual([]);
     expect(resolvedAud.isLegacyCompat).toBe(true);
+
+    // Conta provincial explicitamente atribuída mantém PROVINCE + SUBTREE
+    const explicitProvAdmin = resolveTerritorialScope({
+      role: 'ADMIN_PROVINCIAL',
+      unidadeId: 'unit-luanda',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit-luanda',
+      provinceIds: ['luanda'],
+    });
+    expect(explicitProvAdmin.role).toBe('ADMIN_PROVINCIAL');
+    expect(explicitProvAdmin.scopeType).toBe('PROVINCE');
+    expect(explicitProvAdmin.scopeMode).toBe('SUBTREE');
+    expect(explicitProvAdmin.provinceIds).toEqual(['luanda']);
   });
 
   it('restringe catálogo territorial estritamente a ADMIN_NACIONAL', () => {
@@ -597,5 +643,53 @@ describe('SINCRA — Exportação CSV Segura e Sem Injeção de Fórmulas', () =
 
     const auditCsvAuditor = buildAuditCsv(logs, SAMPLE_UNITS, 'AUDITOR_NACIONAL');
     expect(auditCsvAuditor).not.toContain('Admin Chefe');
+  });
+});
+
+describe('SINCRA — Compatibilidade Retroativa com Registos Legados', () => {
+  it('normaliza unidades antigas sem provinceId, tipoUnidade, ancestorIds ou coordenadas sem quebrar referências', () => {
+    const mappedLegacyUnit = mapUnitData(
+      'unit-legacy-1',
+      {
+        nome: 'Posto Comando Antigo',
+        codigo: 'PCA-01',
+        provincia: 'Cuanza-Norte',
+        estado: 'Ativa',
+      },
+      CONFIRMED
+    );
+
+    expect(mappedLegacyUnit.id).toBe('unit-legacy-1');
+    expect(mappedLegacyUnit.provinceId).toBe('cuanza_norte');
+    expect(mappedLegacyUnit.provincia).toBe('Cuanza Norte');
+    expect(mappedLegacyUnit.tipoUnidade).toBe('COMANDO_PROVINCIAL');
+    expect(mappedLegacyUnit.ancestorIds).toEqual([]);
+    expect(mappedLegacyUnit.coordenadas).toBeNull();
+    expect(mappedLegacyUnit.needsTerritorialMigration).toBe(true);
+
+    const legacyAsset: Asset = {
+      id: 'bem-legado',
+      numeroSerie: 'SN-LEG-01',
+      categoria: 'Informática',
+      marca: 'HP',
+      modelo: 'ProDesk',
+      dataAquisicao: '2023-05-10',
+      unidadeId: 'unit-legacy-1',
+      responsavelAtualId: null,
+      responsavelAtualNome: 'Chefe Manuel',
+      estado: 'Atribuído',
+      observacoes: 'Registo pré-migração',
+      createdAt: '2023-05-10T00:00:00Z',
+      updatedAt: '2023-05-10T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const piiMap = new Map<string, PiiRecord>();
+    expect(projectAssetForActor(legacyAsset, 'OPERADOR', piiMap).responsavelAtualNome).toBe(
+      'Chefe Manuel'
+    );
+    expect(projectAssetForActor(legacyAsset, 'AUDITOR_PROVINCIAL', piiMap).responsavelAtualNome).toBe(
+      REDACTED_NAME
+    );
   });
 });
