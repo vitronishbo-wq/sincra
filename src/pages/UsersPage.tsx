@@ -114,13 +114,13 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between gap-3">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="text-sm font-medium text-slate-700">Gestão Institucional de Utilizadores</div>
         <button
           type="button"
           disabled={!isOnline}
           onClick={openCreate}
-          className="inline-flex items-center gap-1.5 min-h-[42px] rounded-lg bg-[#182945] px-4 text-sm font-medium text-white hover:bg-[#1E3356] disabled:opacity-50"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50 shrink-0"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           Provisionar Utilizador

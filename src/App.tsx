@@ -70,6 +70,7 @@ function SincraWorkspace() {
               personnel={data.personnel}
               isOnline={data.isOnline}
               onError={data.reportError}
+              onOpenMovements={() => setActiveRoute('movements')}
             />
           )}
           {activeRoute === 'inventory' && (

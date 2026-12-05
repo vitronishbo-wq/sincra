@@ -2,7 +2,11 @@ import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export function PWAInstallButton() {
+interface PWAInstallButtonProps {
+  variant?: 'light' | 'dark';
+}
+
+export function PWAInstallButton({ variant = 'light' }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -10,12 +14,17 @@ export function PWAInstallButton() {
     return null;
   }
 
+  const buttonClasses =
+    variant === 'dark'
+      ? 'inline-flex items-center justify-center gap-1.5 w-full min-h-[40px] rounded-lg border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 transition-colors whitespace-nowrap shrink-0'
+      : 'inline-flex items-center gap-1.5 min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#13233D] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0';
+
   if (isInstallable) {
     return (
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center gap-1.5 min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#13233D] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+        className={buttonClasses}
       >
         <Download className="h-3.5 w-3.5" aria-hidden="true" />
         Instalar App
@@ -29,7 +38,7 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#13233D] hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          className={buttonClasses}
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
           Instalar iOS

@@ -232,11 +232,11 @@ export function MovementsPage({
       </div>
 
       {canWrite && (
-        <div className="md:hidden fixed bottom-[64px] inset-x-4 z-30">
+        <div className="md:hidden fixed bottom-[76px] inset-x-3 z-30">
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="w-full min-h-[48px] rounded-xl bg-[#182945] text-white text-sm font-medium shadow-lg flex items-center justify-center gap-2"
+            className="w-full min-h-[48px] rounded-xl bg-[#13294B] text-white text-sm font-medium shadow-lg flex items-center justify-center gap-2"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             Registar Movimento
