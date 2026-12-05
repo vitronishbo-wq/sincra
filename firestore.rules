@@ -1,0 +1,436 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // PILLAR 1: GLOBAL SAFETY NET (DEFAULT DENY)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PILLAR 3: PRIMITIVE HELPERS & IDENTITY VERIFICATION
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function bootstrapPath() {
+      return /databases/$(database)/documents/system/bootstrap;
+    }
+
+    function hasCallerProfile() {
+      return isVerifiedEmail() && exists(userPath(request.auth.uid));
+    }
+
+    function callerProfile() {
+      return get(userPath(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return hasCallerProfile() && callerProfile().estado == 'Ativo';
+    }
+
+    function isAdmin() {
+      return isActiveUser() && callerProfile().role == 'Administrador';
+    }
+
+    function isOperador() {
+      return isActiveUser() && callerProfile().role == 'Operador';
+    }
+
+    function isAuditor() {
+      return isActiveUser() && callerProfile().role == 'Auditor';
+    }
+
+    function callerUnitId() {
+      return callerProfile().unidadeId;
+    }
+
+    function isBootstrapPending() {
+      return !exists(bootstrapPath());
+    }
+
+    function isValidProvince(prov) {
+      return prov in [
+        'Bengo', 'Benguela', 'Bié', 'Cabinda', 'Cuando', 'Cubango',
+        'Cuanza Norte', 'Cuanza Sul', 'Cunene', 'Huambo', 'Huíla',
+        'Icolo e Bengo', 'Luanda', 'Lunda Norte', 'Lunda Sul', 'Malanje',
+        'Moxico', 'Moxico Leste', 'Namibe', 'Uíge', 'Zaire'
+      ];
+    }
+
+    // =========================================================================
+    // PILLAR 2: VALIDATION BLUEPRINTS
+    // =========================================================================
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['initialized', 'firstAdminUid', 'firstUnitId', 'createdAt'])
+        && data.keys().hasOnly(['initialized', 'firstAdminUid', 'firstUnitId', 'createdAt'])
+        && data.initialized == true
+        && isValidId(data.firstAdminUid)
+        && isValidId(data.firstUnitId)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidUnit(data) {
+      return data.keys().hasAll(['nome', 'codigo', 'provincia', 'unidadeSuperiorId', 'estado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['nome', 'codigo', 'provincia', 'unidadeSuperiorId', 'estado', 'createdAt', 'updatedAt'])
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.codigo is string && data.codigo.size() >= 2 && data.codigo.size() <= 32
+        && isValidProvince(data.provincia)
+        && (data.unidadeSuperiorId == null || isValidId(data.unidadeSuperiorId))
+        && data.estado in ['Ativa', 'Inativa']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPersonnel(data) {
+      return data.keys().hasAll(['nomeCompleto', 'numeroMatricula', 'cargo', 'unidadeId', 'estado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['nomeCompleto', 'numeroMatricula', 'cargo', 'unidadeId', 'estado', 'createdAt', 'updatedAt'])
+        && data.nomeCompleto is string && data.nomeCompleto.size() >= 2 && data.nomeCompleto.size() <= 140
+        && data.numeroMatricula is string && data.numeroMatricula.size() >= 2 && data.numeroMatricula.size() <= 40
+        && data.cargo is string && data.cargo.size() >= 2 && data.cargo.size() <= 100
+        && isValidId(data.unidadeId)
+        && data.estado in ['Ativo', 'Inativo', 'Transferido', 'Licença']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'nome', 'email', 'role', 'unidadeId', 'estado', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nome', 'email', 'role', 'unidadeId', 'estado', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role in ['Administrador', 'Operador', 'Auditor']
+        && isValidId(data.unidadeId)
+        && data.estado in ['Ativo', 'Bloqueado']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAsset(data) {
+      return data.keys().hasAll([
+          'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao',
+          'unidadeId', 'responsavelAtualId', 'responsavelAtualNome',
+          'estado', 'observacoes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao',
+          'unidadeId', 'responsavelAtualId', 'responsavelAtualNome',
+          'estado', 'observacoes', 'createdAt', 'updatedAt'
+        ])
+        && data.numeroSerie is string && data.numeroSerie.size() >= 1 && data.numeroSerie.size() <= 64
+        && data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 80
+        && data.marca is string && data.marca.size() >= 1 && data.marca.size() <= 80
+        && data.modelo is string && data.modelo.size() >= 1 && data.modelo.size() <= 80
+        && data.dataAquisicao is string && data.dataAquisicao.size() >= 4 && data.dataAquisicao.size() <= 32
+        && isValidId(data.unidadeId)
+        && (data.responsavelAtualId == null || isValidId(data.responsavelAtualId))
+        && data.responsavelAtualNome is string && data.responsavelAtualNome.size() <= 140
+        && data.estado in ['Em Arrecadação', 'Atribuído', 'Em Manutenção', 'Abatido', 'Extraviado']
+        && data.observacoes is string && data.observacoes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMovement(data) {
+      return data.keys().hasAll([
+          'tipo', 'dataHora', 'bemId', 'bemNumeroSerie',
+          'unidadeOrigemId', 'unidadeDestinoId', 'unitScopeIds',
+          'responsavelRecebedorId', 'responsavelRecebedorNome', 'responsavelRecebedorCargo',
+          'registadoPorUid', 'registadoPorNome', 'docReferencia',
+          'observacoes', 'estadoBemResultante', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'tipo', 'dataHora', 'bemId', 'bemNumeroSerie',
+          'unidadeOrigemId', 'unidadeDestinoId', 'unitScopeIds',
+          'responsavelRecebedorId', 'responsavelRecebedorNome', 'responsavelRecebedorCargo',
+          'registadoPorUid', 'registadoPorNome', 'docReferencia',
+          'observacoes', 'estadoBemResultante', 'createdAt'
+        ])
+        && data.tipo in ['Entrada', 'Atribuição', 'Devolução', 'Transferência', 'Manutenção', 'Abate']
+        && data.dataHora is string && data.dataHora.size() >= 4 && data.dataHora.size() <= 64
+        && isValidId(data.bemId)
+        && data.bemNumeroSerie is string && data.bemNumeroSerie.size() >= 1 && data.bemNumeroSerie.size() <= 64
+        && isValidId(data.unidadeOrigemId)
+        && isValidId(data.unidadeDestinoId)
+        && data.unitScopeIds is list
+        && data.unitScopeIds.size() >= 1 && data.unitScopeIds.size() <= 2
+        && data.unitScopeIds[0] is string
+        && data.unidadeOrigemId in data.unitScopeIds
+        && data.unidadeDestinoId in data.unitScopeIds
+        && (data.responsavelRecebedorId == null || isValidId(data.responsavelRecebedorId))
+        && data.responsavelRecebedorNome is string && data.responsavelRecebedorNome.size() <= 140
+        && data.responsavelRecebedorCargo is string && data.responsavelRecebedorCargo.size() <= 100
+        && isValidId(data.registadoPorUid)
+        && data.registadoPorNome is string && data.registadoPorNome.size() >= 1 && data.registadoPorNome.size() <= 120
+        && data.docReferencia is string && data.docReferencia.size() <= 100
+        && data.observacoes is string && data.observacoes.size() <= 500
+        && data.estadoBemResultante in ['Em Arrecadação', 'Atribuído', 'Em Manutenção', 'Abatido', 'Extraviado']
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'acao', 'entidade', 'entidadeId', 'unidadeId',
+          'actorUid', 'actorNome', 'actorRole', 'resumo', 'dataHora', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'acao', 'entidade', 'entidadeId', 'unidadeId',
+          'actorUid', 'actorNome', 'actorRole', 'resumo', 'dataHora', 'createdAt'
+        ])
+        && data.acao in [
+          'BOOTSTRAP_ADMIN', 'UNIT_CREATE', 'UNIT_UPDATE',
+          'PERSONNEL_CREATE', 'PERSONNEL_UPDATE', 'USER_PROVISION',
+          'USER_UPDATE', 'ASSET_CREATE', 'ASSET_UPDATE', 'MOVEMENT_REGISTER'
+        ]
+        && data.entidade in ['units', 'personnel', 'users', 'inventory', 'movements', 'system']
+        && isValidId(data.entidadeId)
+        && isValidId(data.unidadeId)
+        && isValidId(data.actorUid)
+        && data.actorNome is string && data.actorNome.size() >= 1 && data.actorNome.size() <= 120
+        && data.actorRole in ['Administrador', 'Operador', 'Auditor']
+        && data.resumo is string && data.resumo.size() >= 1 && data.resumo.size() <= 300
+        && data.dataHora is string && data.dataHora.size() >= 4 && data.dataHora.size() <= 64
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // =========================================================================
+    // COLLECTION: /system/bootstrap (ONE-TIME LOCKED SETUP)
+    // =========================================================================
+    match /system/{docId} {
+      allow get: if isSignedIn() && docId == 'bootstrap';
+      allow list, update, delete: if false;
+      allow create: if docId == 'bootstrap'
+        && isVerifiedEmail()
+        && isBootstrapPending()
+        && isValidBootstrap(incoming())
+        && incoming().firstAdminUid == request.auth.uid
+        && existsAfter(userPath(request.auth.uid))
+        && getAfter(userPath(request.auth.uid)).data.role == 'Administrador'
+        && getAfter(userPath(request.auth.uid)).data.estado == 'Ativo'
+        && existsAfter(/databases/$(database)/documents/units/$(incoming().firstUnitId));
+    }
+
+    // =========================================================================
+    // COLLECTION: /users/{userId} (PII ISOLATION + NO SELF-PRIVILEGE ESCALATION)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) && isValidUser(incoming()) && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Caso 1: Bootstrap único do primeiro Administrador
+          (
+            isVerifiedEmail()
+            && userId == request.auth.uid
+            && isBootstrapPending()
+            && existsAfter(bootstrapPath())
+            && getAfter(bootstrapPath()).data.firstAdminUid == request.auth.uid
+            && incoming().role == 'Administrador'
+            && incoming().estado == 'Ativo'
+            && incoming().unidadeId == getAfter(bootstrapPath()).data.firstUnitId
+          )
+          ||
+          // Caso 2: Provisionamento por Administrador ativo (proibido auto-provisionar-se)
+          (
+            isAdmin()
+            && userId != request.auth.uid
+            && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isValidUser(incoming())
+        && isAdmin()
+        && userId != request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'role', 'unidadeId', 'estado', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /units/{unitId}
+    // =========================================================================
+    match /units/{unitId} {
+      allow get: if isActiveUser() && isValidId(unitId);
+      allow list: if isActiveUser();
+
+      allow create: if isValidId(unitId)
+        && isValidUnit(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedEmail()
+            && isBootstrapPending()
+            && existsAfter(bootstrapPath())
+            && getAfter(bootstrapPath()).data.firstUnitId == unitId
+            && incoming().estado == 'Ativa'
+            && incoming().unidadeSuperiorId == null
+          )
+          ||
+          (
+            isAdmin()
+            && (incoming().unidadeSuperiorId == null || exists(/databases/$(database)/documents/units/$(incoming().unidadeSuperiorId)))
+          )
+        );
+
+      allow update: if isValidId(unitId)
+        && isValidUnit(incoming())
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (incoming().unidadeSuperiorId == null || (incoming().unidadeSuperiorId != unitId && exists(/databases/$(database)/documents/units/$(incoming().unidadeSuperiorId))))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'codigo', 'provincia', 'unidadeSuperiorId', 'estado', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /personnel/{personId} (PII HIDDEN FROM AUDITOR AT DB LAYER)
+    // =========================================================================
+    match /personnel/{personId} {
+      allow get: if isValidId(personId) && (
+        isAdmin() || (isOperador() && existing().unidadeId == callerUnitId())
+      );
+      allow list: if isAdmin() || (isOperador() && existing().unidadeId == callerUnitId());
+
+      allow create: if isValidId(personId)
+        && isValidPersonnel(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+        && (isAdmin() || (isOperador() && incoming().unidadeId == callerUnitId()));
+
+      allow update: if isValidId(personId)
+        && isValidPersonnel(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['nomeCompleto', 'numeroMatricula', 'cargo', 'unidadeId', 'estado', 'updatedAt']))
+          ||
+          (isOperador() && existing().unidadeId == callerUnitId() && incoming().unidadeId == callerUnitId() && incoming().diff(existing()).affectedKeys().hasOnly(['nomeCompleto', 'numeroMatricula', 'cargo', 'estado', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /inventory/{assetId} (NO DELETE + TERMINAL LOCK ON ABATIDO)
+    // =========================================================================
+    match /inventory/{assetId} {
+      allow get: if isValidId(assetId) && (
+        isAdmin() || isAuditor() || (isOperador() && existing().unidadeId == callerUnitId())
+      );
+      allow list: if isAdmin() || isAuditor() || (isOperador() && existing().unidadeId == callerUnitId());
+
+      allow create: if isValidId(assetId)
+        && isValidAsset(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+        && (incoming().responsavelAtualId == null || exists(/databases/$(database)/documents/personnel/$(incoming().responsavelAtualId)))
+        && (isAdmin() || (isOperador() && incoming().unidadeId == callerUnitId()));
+
+      allow update: if isValidId(assetId)
+        && isValidAsset(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().estado != 'Abatido'
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeId))
+        && (incoming().responsavelAtualId == null || exists(/databases/$(database)/documents/personnel/$(incoming().responsavelAtualId)))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao',
+            'unidadeId', 'responsavelAtualId', 'responsavelAtualNome',
+            'estado', 'observacoes', 'updatedAt'
+          ]))
+          ||
+          (isOperador() && existing().unidadeId == callerUnitId() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'unidadeId', 'responsavelAtualId', 'responsavelAtualNome',
+            'estado', 'observacoes', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /movements/{movementId} (APPEND-ONLY IMMUTABLE LEDGER)
+    // =========================================================================
+    match /movements/{movementId} {
+      allow get: if isValidId(movementId) && (
+        isAdmin() || isAuditor() || (isOperador() && callerUnitId() in existing().unitScopeIds)
+      );
+      allow list: if isAdmin() || isAuditor() || (isOperador() && callerUnitId() in existing().unitScopeIds);
+
+      allow create: if isValidId(movementId)
+        && isValidMovement(incoming())
+        && incoming().registadoPorUid == request.auth.uid
+        && exists(/databases/$(database)/documents/inventory/$(incoming().bemId))
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeOrigemId))
+        && exists(/databases/$(database)/documents/units/$(incoming().unidadeDestinoId))
+        && getAfter(/databases/$(database)/documents/inventory/$(incoming().bemId)).data.unidadeId == incoming().unidadeDestinoId
+        && getAfter(/databases/$(database)/documents/inventory/$(incoming().bemId)).data.estado == incoming().estadoBemResultante
+        && (isAdmin() || (isOperador() && incoming().unidadeOrigemId == callerUnitId()));
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /audit_logs/{logId} (APPEND-ONLY IMMUTABLE AUDIT TRAIL)
+    // =========================================================================
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() || isAuditor() || (isOperador() && existing().unidadeId == callerUnitId())
+      );
+      allow list: if isAdmin() || isAuditor() || (isOperador() && existing().unidadeId == callerUnitId());
+
+      allow create: if isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && (
+          (isAdmin() && incoming().actorRole == 'Administrador')
+          || (isOperador() && incoming().actorRole == 'Operador' && incoming().unidadeId == callerUnitId())
+          || (isVerifiedEmail() && isBootstrapPending() && existsAfter(bootstrapPath()) && incoming().acao == 'BOOTSTRAP_ADMIN' && incoming().actorRole == 'Administrador')
+        );
+
+      allow update, delete: if false;
+    }
+  }
+}

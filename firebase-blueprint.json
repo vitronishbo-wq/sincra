@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "Singleton lock document preventing race conditions and locking initial administrator setup permanently.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "firstAdminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstUnitId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "firstAdminUid", "firstUnitId", "createdAt"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Institutional unit or sub-unit within Angola's 21 provinces.",
+      "type": "object",
+      "properties": {
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "codigo": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "provincia": {
+          "type": "string",
+          "enum": [
+            "Bengo", "Benguela", "Bié", "Cabinda", "Cuando", "Cubango",
+            "Cuanza Norte", "Cuanza Sul", "Cunene", "Huambo", "Huíla",
+            "Icolo e Bengo", "Luanda", "Lunda Norte", "Lunda Sul", "Malanje",
+            "Moxico", "Moxico Leste", "Namibe", "Uíge", "Zaire"
+          ]
+        },
+        "unidadeSuperiorId": { "type": "string", "maxLength": 128 },
+        "estado": { "type": "string", "enum": ["Ativa", "Inativa"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nome", "codigo", "provincia", "estado", "createdAt", "updatedAt"]
+    },
+    "Personnel": {
+      "title": "Personnel",
+      "description": "Custodian or responsible staff member assigned to a unit.",
+      "type": "object",
+      "properties": {
+        "nomeCompleto": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "numeroMatricula": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "cargo": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "estado": { "type": "string", "enum": ["Ativo", "Inativo", "Transferido", "Licença"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nomeCompleto", "numeroMatricula", "cargo", "unidadeId", "estado", "createdAt", "updatedAt"]
+    },
+    "AppUser": {
+      "title": "AppUser",
+      "description": "System user profile with RBAC role and unit scope.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["Administrador", "Operador", "Auditor"] },
+        "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "estado": { "type": "string", "enum": ["Ativo", "Bloqueado"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nome", "email", "role", "unidadeId", "estado", "createdAt", "updatedAt"]
+    },
+    "Asset": {
+      "title": "Asset",
+      "description": "Patrimonial asset tracked in institutional inventory.",
+      "type": "object",
+      "properties": {
+        "numeroSerie": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "categoria": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "marca": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "modelo": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dataAquisicao": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "responsavelAtualId": { "type": "string", "maxLength": 128 },
+        "responsavelAtualNome": { "type": "string", "maxLength": 140 },
+        "estado": {
+          "type": "string",
+          "enum": ["Em Arrecadação", "Atribuído", "Em Manutenção", "Abatido", "Extraviado"]
+        },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "numeroSerie", "categoria", "marca", "modelo", "dataAquisicao",
+        "unidadeId", "responsavelAtualNome", "estado", "observacoes", "createdAt", "updatedAt"
+      ]
+    },
+    "Movement": {
+      "title": "Movement",
+      "description": "Immutable append-only movement record for asset lifecycle.",
+      "type": "object",
+      "properties": {
+        "tipo": {
+          "type": "string",
+          "enum": ["Entrada", "Atribuição", "Devolução", "Transferência", "Manutenção", "Abate"]
+        },
+        "dataHora": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "bemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bemNumeroSerie": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "unidadeOrigemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidadeDestinoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unitScopeIds": { "type": "array" },
+        "responsavelRecebedorId": { "type": "string", "maxLength": 128 },
+        "responsavelRecebedorNome": { "type": "string", "maxLength": 140 },
+        "responsavelRecebedorCargo": { "type": "string", "maxLength": 100 },
+        "registadoPorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "registadoPorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "docReferencia": { "type": "string", "maxLength": 100 },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "estadoBemResultante": {
+          "type": "string",
+          "enum": ["Em Arrecadação", "Atribuído", "Em Manutenção", "Abatido", "Extraviado"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tipo", "dataHora", "bemId", "bemNumeroSerie", "unidadeOrigemId", "unidadeDestinoId",
+        "unitScopeIds", "responsavelRecebedorNome", "responsavelRecebedorCargo",
+        "registadoPorUid", "registadoPorNome", "docReferencia", "observacoes",
+        "estadoBemResultante", "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit log for all administrative and patrimonial operations.",
+      "type": "object",
+      "properties": {
+        "acao": {
+          "type": "string",
+          "enum": [
+            "BOOTSTRAP_ADMIN", "UNIT_CREATE", "UNIT_UPDATE",
+            "PERSONNEL_CREATE", "PERSONNEL_UPDATE", "USER_PROVISION",
+            "USER_UPDATE", "ASSET_CREATE", "ASSET_UPDATE", "MOVEMENT_REGISTER"
+          ]
+        },
+        "entidade": {
+          "type": "string",
+          "enum": ["units", "personnel", "users", "inventory", "movements", "system"]
+        },
+        "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["Administrador", "Operador", "Auditor"] },
+        "resumo": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "dataHora": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "acao", "entidade", "entidadeId", "unidadeId",
+        "actorUid", "actorNome", "actorRole", "resumo", "dataHora", "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "Singleton bootstrap lock document."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Institutional units and sub-units."
+    },
+    "/personnel/{personId}": {
+      "schema": { "$ref": "#/entities/Personnel" },
+      "description": "Custodians and responsible staff scoped by unit."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/AppUser" },
+      "description": "Authenticated application users with RBAC roles and unit assignments."
+    },
+    "/inventory/{assetId}": {
+      "schema": { "$ref": "#/entities/Asset" },
+      "description": "Patrimonial assets scoped by unit."
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/Movement" },
+      "description": "Immutable movement ledger."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable system audit trail."
+    }
+  }
+}

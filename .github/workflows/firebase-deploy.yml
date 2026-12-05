@@ -1,0 +1,61 @@
+name: Deploy SINCRA para Firebase (sincra-52231)
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify-build-and-deploy:
+    name: Validar Regras, Build e Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configurar Java (Emulador Firestore)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+
+      - name: Verificar tipos, regras ESLint e testes unitários
+        run: |
+          npm run lint
+          npm run lint:rules
+          npm test
+
+      - name: Executar testes de segurança Firestore Rules no Emulador
+        run: npx -y firebase-tools emulators:exec --only firestore --project sincra-52231 "npm run test:rules"
+
+      - name: Build de produção (PWA)
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_DATABASE_ID }}
+          VITE_FIREBASE_USE_EMULATOR: "false"
+        run: npm run build
+
+      - name: Autenticar Service Account Firebase
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SINCRA_52231 }}
+
+      - name: Publicar Hosting e Firestore (Rules + Indexes)
+        run: npx -y firebase-tools deploy --only hosting,firestore --project sincra-52231 --non-interactive
