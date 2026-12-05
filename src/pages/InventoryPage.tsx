@@ -12,7 +12,7 @@ import {
 } from '../types';
 import { buildInventoryCsv, downloadCsvFile } from '../utils/csv';
 import { maskPersonName } from '../utils/masking';
-import { canWriteInventory } from '../utils/permissions';
+import { canManageUnits, canWriteInventory } from '../utils/permissions';
 
 interface InventoryPageProps {
   actor: ActorContext;
@@ -99,6 +99,8 @@ export function InventoryPage({
     if (!canWrite) return;
 
     const chosenPerson = personnel.find((p) => p.id === responsavelId);
+    const effectiveUnitId = actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId;
+    const selectedUnit = units.find((u) => u.id === effectiveUnitId) ?? null;
     setSubmitting(true);
     try {
       const payload = {
@@ -107,7 +109,7 @@ export function InventoryPage({
         marca,
         modelo,
         dataAquisicao,
-        unidadeId: actor.role === 'Operador' ? actor.unidadeId : unidadeId,
+        unidadeId: effectiveUnitId,
         responsavelAtualId: responsavelId || null,
         responsavelAtualNome: chosenPerson ? chosenPerson.nomeCompleto : 'Arrecadação',
         estado,
@@ -115,9 +117,9 @@ export function InventoryPage({
       };
 
       if (editing) {
-        await repos.inventory.update({ ...payload, id: editing.id }, actor);
+        await repos.inventory.update({ ...payload, id: editing.id }, actor, selectedUnit);
       } else {
-        await repos.inventory.create(payload, actor);
+        await repos.inventory.create(payload, actor, selectedUnit);
       }
       setModalOpen(false);
     } catch (err) {
@@ -164,7 +166,7 @@ export function InventoryPage({
             ))}
           </select>
 
-          {actor.role !== 'Operador' && (
+          {actor.scopeMode !== 'EXACT' && (
             <select
               value={unitFilter}
               onChange={(e) => setUnitFilter(e.target.value)}
@@ -302,7 +304,7 @@ export function InventoryPage({
                   <input
                     type="text"
                     required
-                    disabled={Boolean(editing && actor.role !== 'Administrador')}
+                    disabled={Boolean(editing && !canManageUnits(actor.role))}
                     value={numeroSerie}
                     onChange={(e) => setNumeroSerie(e.target.value)}
                     placeholder="SN-0001"
@@ -314,7 +316,7 @@ export function InventoryPage({
                   <input
                     type="text"
                     required
-                    disabled={Boolean(editing && actor.role !== 'Administrador')}
+                    disabled={Boolean(editing && !canManageUnits(actor.role))}
                     value={categoria}
                     onChange={(e) => setCategoria(e.target.value)}
                     placeholder="Informática"
@@ -326,7 +328,7 @@ export function InventoryPage({
                   <input
                     type="text"
                     required
-                    disabled={Boolean(editing && actor.role !== 'Administrador')}
+                    disabled={Boolean(editing && !canManageUnits(actor.role))}
                     value={marca}
                     onChange={(e) => setMarca(e.target.value)}
                     placeholder="Dell"
@@ -338,7 +340,7 @@ export function InventoryPage({
                   <input
                     type="text"
                     required
-                    disabled={Boolean(editing && actor.role !== 'Administrador')}
+                    disabled={Boolean(editing && !canManageUnits(actor.role))}
                     value={modelo}
                     onChange={(e) => setModelo(e.target.value)}
                     placeholder="Latitude 5440"
@@ -352,7 +354,7 @@ export function InventoryPage({
                   <input
                     type="date"
                     required
-                    disabled={Boolean(editing && actor.role !== 'Administrador')}
+                    disabled={Boolean(editing && !canManageUnits(actor.role))}
                     value={dataAquisicao}
                     onChange={(e) => setDataAquisicao(e.target.value)}
                     className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm disabled:bg-slate-50"
@@ -361,8 +363,8 @@ export function InventoryPage({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
                   <select
-                    value={actor.role === 'Operador' ? actor.unidadeId : unidadeId}
-                    disabled={actor.role === 'Operador'}
+                    value={actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId}
+                    disabled={actor.scopeMode === 'EXACT'}
                     onChange={(e) => setUnidadeId(e.target.value)}
                     className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
                   >

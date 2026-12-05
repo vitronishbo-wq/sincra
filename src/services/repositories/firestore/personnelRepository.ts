@@ -7,52 +7,87 @@ import {
   serverTimestamp,
   where,
   writeBatch,
+  type DocumentData,
 } from 'firebase/firestore';
 import type {
   ActorContext,
   CreatePersonnelInput,
   IPersonnelRepository,
   Personnel,
+  ProvinceId,
   RepositoryScope,
   SnapshotCallbacks,
+  SyncMetadata,
+  Unit,
   UpdatePersonnelInput,
 } from '../../../types';
+import { isAuditorRole } from '../../../utils/masking';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
-import { appendAuditToBatch, extractSyncMetadata, generateDocId, timestampToIso } from './mappers';
+import {
+  appendAuditToBatch,
+  buildUnitAncestorChain,
+  extractSyncMetadata,
+  fetchUnitSnapshot,
+  generateDocId,
+  timestampToIso,
+} from './mappers';
+
+function mapPersonnelDoc(id: string, data: DocumentData, syncMeta: SyncMetadata): Personnel {
+  return {
+    id,
+    nomeCompleto: String(data.nomeCompleto ?? ''),
+    numeroMatricula: String(data.numeroMatricula ?? ''),
+    cargo: String(data.cargo ?? ''),
+    unidadeId: String(data.unidadeId ?? ''),
+    provinceId: data.provinceId as ProvinceId | undefined,
+    unidadeAncestorIds: Array.isArray(data.unidadeAncestorIds)
+      ? data.unidadeAncestorIds.map(String)
+      : undefined,
+    estado: data.estado ?? 'Ativo',
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+    syncMeta,
+  };
+}
 
 export const firestorePersonnelRepository: IPersonnelRepository = {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Personnel>) {
     const services = getFirebaseServices();
-    if (!services || scope.role === 'Auditor') {
+    if (!services || isAuditorRole(scope.role)) {
       cb.onData([]);
       return () => {};
     }
 
     const colRef = collection(services.db, 'personnel');
-    const q =
-      scope.role === 'Operador'
-        ? query(colRef, where('unidadeId', '==', scope.unidadeId), orderBy('nomeCompleto', 'asc'))
-        : query(colRef, orderBy('nomeCompleto', 'asc'));
+    const anchorId = scope.scopeUnitId ?? scope.unidadeId;
+    let q;
+
+    if (scope.scopeMode === 'NATIONAL') {
+      q = query(colRef, orderBy('nomeCompleto', 'asc'));
+    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
+      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nomeCompleto', 'asc'));
+    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
+      q = query(
+        colRef,
+        where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
+        orderBy('nomeCompleto', 'asc')
+      );
+    } else {
+      q = query(
+        colRef,
+        where('unidadeAncestorIds', 'array-contains', anchorId),
+        orderBy('nomeCompleto', 'asc')
+      );
+    }
 
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Personnel[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            nomeCompleto: String(data.nomeCompleto ?? ''),
-            numeroMatricula: String(data.numeroMatricula ?? ''),
-            cargo: String(data.cargo ?? ''),
-            unidadeId: String(data.unidadeId ?? ''),
-            estado: data.estado ?? 'Ativo',
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Personnel[] = snapshot.docs.map((d) =>
+          mapPersonnelDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
         cb.onData(items);
       },
       (error) => {
@@ -65,9 +100,20 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
     );
   },
 
-  async create(input: CreatePersonnelInput, actor: ActorContext): Promise<string> {
+  async create(
+    input: CreatePersonnelInput,
+    actor: ActorContext,
+    unit?: Unit | null
+  ): Promise<string> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
+
+    const resolvedUnit = unit ?? (await fetchUnitSnapshot(services.db, input.unidadeId));
+    const provinceId: ProvinceId =
+      resolvedUnit?.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+    const unidadeAncestorIds = resolvedUnit
+      ? buildUnitAncestorChain(resolvedUnit)
+      : [input.unidadeId];
 
     const personId = generateDocId('pers');
     const batch = writeBatch(services.db);
@@ -78,6 +124,8 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         numeroMatricula: input.numeroMatricula.trim().toUpperCase(),
         cargo: input.cargo.trim(),
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         estado: input.estado,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -88,6 +136,8 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         entidade: 'personnel',
         entidadeId: personId,
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Novo responsável: ${input.nomeCompleto.trim()} (${input.cargo.trim()})`,
       });
@@ -99,9 +149,20 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
     }
   },
 
-  async update(input: UpdatePersonnelInput, actor: ActorContext): Promise<void> {
+  async update(
+    input: UpdatePersonnelInput,
+    actor: ActorContext,
+    unit?: Unit | null
+  ): Promise<void> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
+
+    const resolvedUnit = unit ?? (await fetchUnitSnapshot(services.db, input.unidadeId));
+    const provinceId: ProvinceId =
+      resolvedUnit?.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+    const unidadeAncestorIds = resolvedUnit
+      ? buildUnitAncestorChain(resolvedUnit)
+      : [input.unidadeId];
 
     const batch = writeBatch(services.db);
 
@@ -111,6 +172,8 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         numeroMatricula: input.numeroMatricula.trim().toUpperCase(),
         cargo: input.cargo.trim(),
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         estado: input.estado,
         updatedAt: serverTimestamp(),
       });
@@ -120,6 +183,8 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         entidade: 'personnel',
         entidadeId: input.id,
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Atualização de responsável: ${input.nomeCompleto.trim()} (${input.estado})`,
       });

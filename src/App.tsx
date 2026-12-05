@@ -102,7 +102,14 @@ function SincraWorkspace() {
             />
           )}
           {activeRoute === 'units' && (
-            <UnitsPage actor={auth.actor} units={data.units} onError={data.reportError} />
+            <UnitsPage
+              actor={auth.actor}
+              units={data.units}
+              municipalities={data.municipalities}
+              communes={data.communes}
+              catalogLogs={data.catalogLogs}
+              onError={data.reportError}
+            />
           )}
           {activeRoute === 'users' && (
             <UsersPage

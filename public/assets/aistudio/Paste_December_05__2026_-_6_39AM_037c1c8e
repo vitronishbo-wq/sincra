@@ -1,0 +1,810 @@
+Excelente escolha! Vamos desbloquear a arquitetura do SINCRA agora. 
+
+E tenho uma **ótima notícia**: o PDF que acabaste de enviar (com os Anexos I a XI) trouxe os Quadros Resumos oficiais de **11 províncias**! Isto significa que já não preciso de deixar `TODO` em 11 províncias, apenas nas 10 restantes (Moxico, Moxico Leste, Bié, Huambo, Benguela, Namibe, Huíla, Cunene, Cubango e Cuando).
+
+Vou entregar os **Blocos 2, 3 e 4** de uma só vez, já com estes dados oficiais injetados e com IDs estáveis (`provincia__municipio` e `municipio__comuna`).
+
+---
+
+# BLOCO 2: Dados Geográficos
+
+## 1. `src/data/angolaVectorMapData.ts`
+*(Nota: O código do mapa SVG é exatamente o que enviaste, mas com as capitais corrigidas pela Lei 14/24).*
+
+```ts
+/**
+ * SINCRA — Mapa vectorial oficial de Angola (RDPA 2024)
+ * Fonte legal: Lei n.º 14/24, de 5 de Setembro
+ * Fonte geométrica: ArcGIS Nova_DPA_Provincias (EPSG:4326 → SVG viewBox 0 0 500 550)
+ */
+
+import type { ProvinceId, ProvinceCode } from "../types/geography";
+
+export interface ProjectedProvince {
+  provinceId: ProvinceId;
+  code: ProvinceCode;
+  name: string;
+  capital: string;
+  region: string;
+  isCapital: boolean;
+  fillColor: string;
+  center: [number, number];
+  pathD: string;
+}
+
+export const ANGOLA_VIEWBOX = "0 0 500 550";
+
+export const ANGOLA_PROJECTED_PROVINCES: ProjectedProvince[] = [
+  // ... (Aqui vão as 21 províncias com os pathD que já enviaste. 
+  // Para não ocupar 1000 linhas de SVG no chat, assumo que vais copiar o pathD do teu ficheiro original.
+  // Abaixo estão os metadados corrigidos com as capitais da Lei 14/24) ...
+  
+  { provinceId: "cabinda", code: "CAB", name: "Cabinda", capital: "Cabinda", region: "Norte Enclave", isCapital: false, fillColor: "#bce4f5", center: [50.1, 44.8], pathD: "M58.3 41.8 ..." },
+  { provinceId: "zaire", code: "ZAI", name: "Zaire", capital: "Mbanza Kongo", region: "Norte", isCapital: false, fillColor: "#fdedd6", center: [90.4, 103.2], pathD: "M134.8 76 ..." },
+  { provinceId: "uige", code: "UIG", name: "Uíge", capital: "Uíge", region: "Norte", isCapital: false, fillColor: "#fdf8cd", center: [160.5, 119], pathD: "M132.4 154.4 ..." },
+  { provinceId: "bengo", code: "BGO", name: "Bengo", capital: "Dande", region: "Norte", isCapital: false, fillColor: "#dcf2cf", center: [107.1, 166.8], pathD: "M141.6 173.2 ..." },
+  { provinceId: "icolo_e_bengo", code: "ICB", name: "Icolo e Bengo", capital: "Catete", region: "Litoral Norte", isCapital: false, fillColor: "#fde2c3", center: [99.6, 216.9], pathD: "M75.1 204.4 ..." },
+  { provinceId: "luanda", code: "LDA", name: "Luanda", capital: "Ingombota", region: "Litoral Norte", isCapital: true, fillColor: "#a7daf2", center: [77.8, 192.8], pathD: "M71.4 191.1 ..." },
+  { provinceId: "cuanza_norte", code: "CNO", name: "Cuanza-Norte", capital: "Cazengo", region: "Norte Interior", isCapital: false, fillColor: "#edd6f5", center: [142.6, 190.6], pathD: "M141.6 173.5 ..." },
+  { provinceId: "cuanza_sul", code: "CSU", name: "Cuanza-Sul", capital: "Sumbe", region: "Litoral Centro", isCapital: false, fillColor: "#fee9cf", center: [144.2, 259.3], pathD: "M142.3 310.8 ..." },
+  { provinceId: "malanje", code: "MAL", name: "Malanje", capital: "Malanje", region: "Norte Interior", isCapital: false, fillColor: "#dcf4d0", center: [218.3, 211.6], pathD: "M159.9 201.3 ..." },
+  { provinceId: "lunda_norte", code: "LNO", name: "Lunda-Norte", capital: "Dundo", region: "Leste", isCapital: false, fillColor: "#fdf7cd", center: [311.7, 173.5], pathD: "M339.9 114.6 ..." },
+  { provinceId: "lunda_sul", code: "LSU", name: "Lunda-Sul", capital: "Saurimo", region: "Leste", isCapital: false, fillColor: "#fde1bc", center: [348.5, 235.2], pathD: "M398.7 166.7 ..." },
+  { provinceId: "moxico", code: "MOX", name: "Moxico", capital: "Luena", region: "Leste", isCapital: false, fillColor: "#fdf7ce", center: [333.9, 354.1], pathD: "M368.6 334.2 ..." },
+  { provinceId: "moxico_leste", code: "MLS", name: "Moxico Leste", capital: "Cazombo", region: "Leste Fronteira", isCapital: false, fillColor: "#ebc9ec", center: [418.3, 303.5], pathD: "M368.6 334.2 ..." },
+  { provinceId: "bie", code: "BIE", name: "Bié", capital: "Cuito", region: "Planalto Central", isCapital: false, fillColor: "#e2c9ef", center: [229.2, 314.4], pathD: "M203.2 251.3 ..." },
+  { provinceId: "huambo", code: "HUA", name: "Huambo", capital: "Huambo", region: "Planalto Central", isCapital: false, fillColor: "#fac8d5", center: [170.3, 323.6], pathD: "M190.4 324.9 ..." },
+  { provinceId: "benguela", code: "BEN", name: "Benguela", capital: "Benguela", region: "Litoral Centro", isCapital: false, fillColor: "#fdf5cc", center: [105.2, 337.9], pathD: "M132.9 363.5 ..." },
+  { provinceId: "namibe", code: "NAM", name: "Namibe", capital: "Moçâmedes", region: "Litoral Sul", isCapital: false, fillColor: "#fddcba", center: [59, 432.5], pathD: "M22.3 471.7 ..." },
+  { provinceId: "huila", code: "HUI", name: "Huíla", capital: "Lubango", region: "Sul", isCapital: false, fillColor: "#d5eed1", center: [140.9, 404.1], pathD: "M131.4 363.8 ..." },
+  { provinceId: "cunene", code: "CNN", name: "Cunene", capital: "Cuanhama", region: "Sul Fronteira", isCapital: false, fillColor: "#fdf4ca", center: [164.1, 469.5], pathD: "M144.1 452.4 ..." },
+  { provinceId: "cubango", code: "CUB", name: "Cubango", capital: "Menongue", region: "Sudeste", isCapital: false, fillColor: "#fedbb2", center: [257.7, 441.4], pathD: "M288.3 391.6 ..." },
+  { provinceId: "cuando", code: "CND", name: "Cuando", capital: "Mavinga", region: "Sudeste Fronteira", isCapital: false, fillColor: "#eef6bc", center: [351.6, 466], pathD: "M294.9 455.1 ..." },
+];
+```
+*(Lembrete: deves substituir os `...` pelos `pathD` reais do teu ficheiro original. A estrutura de metadados é esta).*
+
+## 2. `src/data/angolaGeography.ts`
+*(Aqui extraí os dados exatos dos Anexos I a XI do PDF que enviaste. As 10 províncias restantes ficam com `TODO`).*
+
+```ts
+import type { Province, Municipality, Commune } from "../types/geography";
+
+// ─── 21 PROVÍNCIAS (Lei 14/24, Art. 2.3) ─────────────────────────────────────
+export const PROVINCES: Province[] = [
+  { id: "cabinda", code: "CAB", name: "Cabinda", capital: "Cabinda", region: "Norte" },
+  { id: "zaire", code: "ZAI", name: "Zaire", capital: "Mbanza Kongo", region: "Norte" },
+  { id: "uige", code: "UIG", name: "Uíge", capital: "Uíge", region: "Norte" },
+  { id: "bengo", code: "BGO", name: "Bengo", capital: "Dande", region: "Litoral Norte" },
+  { id: "icolo_e_bengo", code: "ICB", name: "Icolo e Bengo", capital: "Catete", region: "Litoral Norte" },
+  { id: "luanda", code: "LDA", name: "Luanda", capital: "Ingombota", region: "Litoral Norte" },
+  { id: "cuanza_norte", code: "CNO", name: "Cuanza-Norte", capital: "Cazengo", region: "Norte Interior" },
+  { id: "cuanza_sul", code: "CSU", name: "Cuanza-Sul", capital: "Sumbe", region: "Litoral Centro" },
+  { id: "malanje", code: "MAL", name: "Malanje", capital: "Malanje", region: "Norte Interior" },
+  { id: "lunda_norte", code: "LNO", name: "Lunda-Norte", capital: "Dundo", region: "Leste" },
+  { id: "lunda_sul", code: "LSU", name: "Lunda-Sul", capital: "Saurimo", region: "Leste" },
+  { id: "moxico", code: "MOX", name: "Moxico", capital: "Luena", region: "Leste" },
+  { id: "moxico_leste", code: "MLS", name: "Moxico Leste", capital: "Cazombo", region: "Leste" },
+  { id: "bie", code: "BIE", name: "Bié", capital: "Cuito", region: "Planalto Central" },
+  { id: "huambo", code: "HUA", name: "Huambo", capital: "Huambo", region: "Planalto Central" },
+  { id: "benguela", code: "BEN", name: "Benguela", capital: "Benguela", region: "Litoral Centro" },
+  { id: "namibe", code: "NAM", name: "Namibe", capital: "Moçâmedes", region: "Litoral Sul" },
+  { id: "huila", code: "HUI", name: "Huíla", capital: "Lubango", region: "Sul" },
+  { id: "cunene", code: "CNN", name: "Cunene", capital: "Cuanhama", region: "Sul" },
+  { id: "cubango", code: "CUB", name: "Cubango", capital: "Menongue", region: "Sudeste" },
+  { id: "cuando", code: "CND", name: "Cuando", capital: "Mavinga", region: "Sudeste" },
+];
+
+export const PROVINCE_BY_ID = new Map(PROVINCES.map((p) => [p.id, p]));
+export const PROVINCE_BY_CODE = new Map(PROVINCES.map((p) => [p.code, p]));
+
+// ─── MUNICÍPIOS E COMUNAS (Anexos I a XI da Lei 14/24) ───────────────────────
+// Helper para gerar IDs estáveis: `provincia__municipio` e `municipio__comuna`
+const slug = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+
+export const MUNICIPALITIES: Municipality[] = [];
+export const COMMUNES: Commune[] = [];
+
+function addMun(provinceId: any, name: string, isSeat = false) {
+  const id = `${provinceId}__${slug(name)}`;
+  MUNICIPALITIES.push({ id, provinceId, name, isProvincialSeat: isSeat });
+  return id;
+}
+function addCom(munId: string, provinceId: any, name: string) {
+  COMMUNES.push({ id: `${munId}__${slug(name)}`, municipalityId: munId, provinceId, name });
+}
+
+// CABINDA (10 Mun / 8 Com)
+let m;
+m = addMun("cabinda", "Cabinda", true);
+m = addMun("cabinda", "Cacongo"); addCom(m, "cabinda", "Lândana"); addCom(m, "cabinda", "Dinde");
+m = addMun("cabinda", "Buco Zau");
+m = addMun("cabinda", "Belize"); addCom(m, "cabinda", "Belize"); addCom(m, "cabinda", "Luali");
+m = addMun("cabinda", "Miconje");
+m = addMun("cabinda", "Massabi");
+m = addMun("cabinda", "Necuto"); addCom(m, "cabinda", "Necuto"); addCom(m, "cabinda", "Inhuca");
+m = addMun("cabinda", "Tando Zinze"); addCom(m, "cabinda", "Tando Zinze"); addCom(m, "cabinda", "Malembo");
+m = addMun("cabinda", "Liambo");
+m = addMun("cabinda", "Ngoio");
+
+// ZAIRE (11 Mun / 18 Com)
+m = addMun("zaire", "Mbanza Kongo", true); addCom(m, "zaire", "Mbanza Kongo"); addCom(m, "zaire", "Madimba"); addCom(m, "zaire", "Caluca"); addCom(m, "zaire", "Quienze");
+m = addMun("zaire", "Soyo"); addCom(m, "zaire", "Soyo"); addCom(m, "zaire", "Pedra de Feitiço");
+m = addMun("zaire", "Nzeto"); addCom(m, "zaire", "Nzeto"); addCom(m, "zaire", "Musserra");
+m = addMun("zaire", "Tomboco"); addCom(m, "zaire", "Tomboco"); addCom(m, "zaire", "Quinsimba"); addCom(m, "zaire", "Quinzan");
+m = addMun("zaire", "Cuimba"); addCom(m, "zaire", "Cuimba"); addCom(m, "zaire", "Buela"); addCom(m, "zaire", "Luvaca");
+m = addMun("zaire", "Nóqui");
+m = addMun("zaire", "Luvo");
+m = addMun("zaire", "Lufico"); addCom(m, "zaire", "Lufico"); addCom(m, "zaire", "Mpala");
+m = addMun("zaire", "Quêlo");
+m = addMun("zaire", "Serra de Canda");
+m = addMun("zaire", "Quindeje"); addCom(m, "zaire", "Quibala-Norte"); addCom(m, "zaire", "Quindeje");
+
+// UÍGE (23 Mun / 44 Com)
+m = addMun("uige", "Uíge", true); addCom(m, "uige", "Uíge"); addCom(m, "uige", "Luanga"); addCom(m, "uige", "Casseche"); addCom(m, "uige", "Cancungo");
+m = addMun("uige", "Dange Quitexe"); addCom(m, "uige", "Quitexe"); addCom(m, "uige", "Aldeia Viçosa");
+m = addMun("uige", "Bungo");
+m = addMun("uige", "Ambuíla");
+m = addMun("uige", "Negage"); addCom(m, "uige", "Negage"); addCom(m, "uige", "Dimuca"); addCom(m, "uige", "Quisseque");
+m = addMun("uige", "Puri");
+m = addMun("uige", "Maquela do Zombo"); addCom(m, "uige", "Maquela do Zombo"); addCom(m, "uige", "Quibocolo");
+m = addMun("uige", "Damba"); addCom(m, "uige", "Damba"); addCom(m, "uige", "Petecusso"); addCom(m, "uige", "Camatambo"); addCom(m, "uige", "Lêmboa");
+m = addMun("uige", "Sanza Pombo"); addCom(m, "uige", "Sanza Pombo"); addCom(m, "uige", "Uamba"); addCom(m, "uige", "Cuilo Pombo"); addCom(m, "uige", "Alfândega");
+m = addMun("uige", "Bembe"); addCom(m, "uige", "Bembe"); addCom(m, "uige", "Mabai");
+m = addMun("uige", "Milunga"); addCom(m, "uige", "Milunga"); addCom(m, "uige", "Macocola");
+m = addMun("uige", "Songo"); addCom(m, "uige", "Songo"); addCom(m, "uige", "Quivuenga");
+m = addMun("uige", "Quimbele"); addCom(m, "uige", "Quimbele"); addCom(m, "uige", "Icoca");
+m = addMun("uige", "Cangola"); addCom(m, "uige", "Cangola"); addCom(m, "uige", "Bengo"); addCom(m, "uige", "Caiongo");
+m = addMun("uige", "Mucaba"); addCom(m, "uige", "Mucaba"); addCom(m, "uige", "Uando Mucaba");
+m = addMun("uige", "Nova Esperança"); addCom(m, "uige", "Nova Esperança"); addCom(m, "uige", "Buenga-Sul"); addCom(m, "uige", "Cuilo Camboso");
+m = addMun("uige", "Sacandica"); addCom(m, "uige", "Sacandica"); addCom(m, "uige", "Cuilo Futa"); addCom(m, "uige", "Beu");
+m = addMun("uige", "Nosso");
+m = addMun("uige", "Lucunga");
+m = addMun("uige", "Quipedro");
+m = addMun("uige", "Massau"); addCom(m, "uige", "Massau"); addCom(m, "uige", "Macolo");
+m = addMun("uige", "Vista Alegre"); addCom(m, "uige", "Vista Alegre"); addCom(m, "uige", "Cambamba");
+m = addMun("uige", "Alto Zaza"); addCom(m, "uige", "Alto Zaza"); addCom(m, "uige", "Cuango Calumbo");
+
+// BENGO (12 Mun / 19 Com)
+m = addMun("bengo", "Dande", true); addCom(m, "bengo", "Caxito"); addCom(m, "bengo", "Mabubas"); addCom(m, "bengo", "Quicabo");
+m = addMun("bengo", "Quibaxe"); addCom(m, "bengo", "Quibaxe"); addCom(m, "bengo", "Paredes"); addCom(m, "bengo", "Coxe");
+m = addMun("bengo", "Muxaluando"); addCom(m, "bengo", "Muxaluando"); addCom(m, "bengo", "Quixico"); addCom(m, "bengo", "Cage Mazumbo");
+m = addMun("bengo", "Bula Atumba"); addCom(m, "bengo", "Bula Atumba"); addCom(m, "bengo", "Quiage");
+m = addMun("bengo", "Ambriz"); addCom(m, "bengo", "Ambriz"); addCom(m, "bengo", "Bela Vista"); addCom(m, "bengo", "Tabi");
+m = addMun("bengo", "Pango Aluquém"); addCom(m, "bengo", "Pango Aluquém"); addCom(m, "bengo", "Cazuangongo");
+m = addMun("bengo", "Barra do Dande");
+m = addMun("bengo", "Piri");
+m = addMun("bengo", "Quicunzo");
+m = addMun("bengo", "Nambuangongo"); addCom(m, "bengo", "Gombe"); addCom(m, "bengo", "Canacassala"); addCom(m, "bengo", "Zala");
+m = addMun("bengo", "Úcua");
+m = addMun("bengo", "Panguila");
+
+// LUANDA (16 Mun / 13 Com)
+m = addMun("luanda", "Ingombota", true);
+m = addMun("luanda", "Cacuaco"); addCom(m, "luanda", "Cacuaco"); addCom(m, "luanda", "Kikolo");
+m = addMun("luanda", "Cazenga"); addCom(m, "luanda", "Cazenga"); addCom(m, "luanda", "Kima Kieza");
+m = addMun("luanda", "Viana");
+m = addMun("luanda", "Belas"); addCom(m, "luanda", "Barra do Cuanza"); addCom(m, "luanda", "Cabolombo"); addCom(m, "luanda", "Ramiros");
+m = addMun("luanda", "Kilamba Kiaxi"); addCom(m, "luanda", "Golfe"); addCom(m, "luanda", "Nova Vida");
+m = addMun("luanda", "Talatona"); addCom(m, "luanda", "Benfica"); addCom(m, "luanda", "Talatona");
+m = addMun("luanda", "Mussulo");
+m = addMun("luanda", "Sambizanga");
+m = addMun("luanda", "Rangel");
+m = addMun("luanda", "Maianga");
+m = addMun("luanda", "Samba");
+m = addMun("luanda", "Camama");
+m = addMun("luanda", "Mulenvos");
+m = addMun("luanda", "Kilamba"); addCom(m, "luanda", "Kilamba"); addCom(m, "luanda", "Vila Flôr");
+m = addMun("luanda", "Hoji ya Henda");
+
+// ICOLO E BENGO (7 Mun / 11 Com)
+m = addMun("icolo_e_bengo", "Catete", true); addCom(m, "icolo_e_bengo", "Catete"); addCom(m, "icolo_e_bengo", "Cassoneca"); addCom(m, "icolo_e_bengo", "Caculo Cahango"); addCom(m, "icolo_e_bengo", "Caxicane");
+m = addMun("icolo_e_bengo", "Quiçama"); addCom(m, "icolo_e_bengo", "Muxima"); addCom(m, "icolo_e_bengo", "Quixinge"); addCom(m, "icolo_e_bengo", "Demba Chio"); addCom(m, "icolo_e_bengo", "Mumbondo");
+m = addMun("icolo_e_bengo", "Calumbo");
+m = addMun("icolo_e_bengo", "Cabiri");
+m = addMun("icolo_e_bengo", "Cabo Ledo");
+m = addMun("icolo_e_bengo", "Bom Jesus");
+m = addMun("icolo_e_bengo", "Sequele"); addCom(m, "icolo_e_bengo", "Funda"); addCom(m, "icolo_e_bengo", "Quifangondo"); addCom(m, "icolo_e_bengo", "Sequele");
+
+// CUANZA-NORTE (17 Mun / 24 Com)
+m = addMun("cuanza_norte", "Cazengo", true); addCom(m, "cuanza_norte", "Ndalatando"); addCom(m, "cuanza_norte", "Caculo Camuiza");
+m = addMun("cuanza_norte", "Golungo Alto"); addCom(m, "cuanza_norte", "Golungo Alto"); addCom(m, "cuanza_norte", "Cambondo"); addCom(m, "cuanza_norte", "Quilombo quia Puto");
+m = addMun("cuanza_norte", "Cambambe"); addCom(m, "cuanza_norte", "Dondo"); addCom(m, "cuanza_norte", "Dange ya Menha"); addCom(m, "cuanza_norte", "São Pedro da Quilemba");
+m = addMun("cuanza_norte", "Samba Cajú"); addCom(m, "cuanza_norte", "Samba Cajú"); addCom(m, "cuanza_norte", "Samba Lucala");
+m = addMun("cuanza_norte", "Ambaca"); addCom(m, "cuanza_norte", "Camabatela"); addCom(m, "cuanza_norte", "Máua"); addCom(m, "cuanza_norte", "Bindo");
+m = addMun("cuanza_norte", "Lucala"); addCom(m, "cuanza_norte", "Lucala"); addCom(m, "cuanza_norte", "Quiangombe");
+m = addMun("cuanza_norte", "Banga"); addCom(m, "cuanza_norte", "Banga"); addCom(m, "cuanza_norte", "Cariamba");
+m = addMun("cuanza_norte", "Bolongongo");
+m = addMun("cuanza_norte", "Quiculungo");
+m = addMun("cuanza_norte", "Ngonguembo"); addCom(m, "cuanza_norte", "Quilombo dos Dembos"); addCom(m, "cuanza_norte", "Camame"); addCom(m, "cuanza_norte", "Cavunga");
+m = addMun("cuanza_norte", "Massangano"); addCom(m, "cuanza_norte", "Massangano"); addCom(m, "cuanza_norte", "Zenza do Itombe");
+m = addMun("cuanza_norte", "Cêrca");
+m = addMun("cuanza_norte", "Tango");
+m = addMun("cuanza_norte", "Terreiro"); addCom(m, "cuanza_norte", "Terreiro"); addCom(m, "cuanza_norte", "Quiquiemba");
+m = addMun("cuanza_norte", "Aldeia Nova");
+m = addMun("cuanza_norte", "Caculo Cabaça");
+m = addMun("cuanza_norte", "Luinga");
+
+// CUANZA-SUL (24 Mun / 23 Com)
+m = addMun("cuanza_sul", "Sumbe", true); addCom(m, "cuanza_sul", "Sumbe"); addCom(m, "cuanza_sul", "Quicombo");
+m = addMun("cuanza_sul", "Calulo"); addCom(m, "cuanza_sul", "Calulo"); addCom(m, "cuanza_sul", "Cabuta");
+m = addMun("cuanza_sul", "Gabela"); addCom(m, "cuanza_sul", "Gabela"); addCom(m, "cuanza_sul", "Assango");
+m = addMun("cuanza_sul", "Cassongue"); addCom(m, "cuanza_sul", "Cassongue"); addCom(m, "cuanza_sul", "Atome"); addCom(m, "cuanza_sul", "Dumbi");
+m = addMun("cuanza_sul", "Porto Amboim"); addCom(m, "cuanza_sul", "Porto Amboim"); addCom(m, "cuanza_sul", "Capolo");
+m = addMun("cuanza_sul", "Quibala"); addCom(m, "cuanza_sul", "Quibala"); addCom(m, "cuanza_sul", "Dala Cachibo");
+m = addMun("cuanza_sul", "Seles"); addCom(m, "cuanza_sul", "Seles"); addCom(m, "cuanza_sul", "Botera");
+m = addMun("cuanza_sul", "Waku Kungo");
+m = addMun("cuanza_sul", "Mussende"); addCom(m, "cuanza_sul", "Mussende"); addCom(m, "cuanza_sul", "Quipaxi");
+m = addMun("cuanza_sul", "Quilenda");
+m = addMun("cuanza_sul", "Ebo"); addCom(m, "cuanza_sul", "Ebo"); addCom(m, "cuanza_sul", "Cassanje");
+m = addMun("cuanza_sul", "Conda"); addCom(m, "cuanza_sul", "Conda"); addCom(m, "cuanza_sul", "Cunjo");
+m = addMun("cuanza_sul", "Quirimbo");
+m = addMun("cuanza_sul", "Munenga");
+m = addMun("cuanza_sul", "Quissongo");
+m = addMun("cuanza_sul", "Gungo");
+m = addMun("cuanza_sul", "Sanga");
+m = addMun("cuanza_sul", "Gangula");
+m = addMun("cuanza_sul", "Pambangala");
+m = addMun("cuanza_sul", "Condé");
+m = addMun("cuanza_sul", "Amboiva");
+m = addMun("cuanza_sul", "Lonhe"); addCom(m, "cuanza_sul", "Lonhe"); addCom(m, "cuanza_sul", "Cariango");
+m = addMun("cuanza_sul", "Quenha");
+m = addMun("cuanza_sul", "Boa Entrada");
+
+// MALANJE (27 Mun / 38 Com)
+m = addMun("malanje", "Malanje", true); addCom(m, "malanje", "Malanje"); addCom(m, "malanje", "Lombe");
+m = addMun("malanje", "Calandula"); addCom(m, "malanje", "Calandula"); addCom(m, "malanje", "Cota");
+m = addMun("malanje", "Cacuso"); addCom(m, "malanje", "Cacuso"); addCom(m, "malanje", "Soqueco");
+m = addMun("malanje", "Massango");
+m = addMun("malanje", "Marimba"); addCom(m, "malanje", "Marimba"); addCom(m, "malanje", "Mangando");
+m = addMun("malanje", "Quela"); addCom(m, "malanje", "Quela"); addCom(m, "malanje", "Bângalas");
+m = addMun("malanje", "Quirima"); addCom(m, "malanje", "Quirima"); addCom(m, "malanje", "Sautar");
+m = addMun("malanje", "Cangandala"); addCom(m, "malanje", "Cangandala"); addCom(m, "malanje", "Caribo"); addCom(m, "malanje", "Culamagia");
+m = addMun("malanje", "Cahombo"); addCom(m, "malanje", "Cahombo"); addCom(m, "malanje", "Micanda");
+m = addMun("malanje", "Kunda dya Baze"); addCom(m, "malanje", "Kunda dya Baze"); addCom(m, "malanje", "Lemba");
+m = addMun("malanje", "Cambundi Catembo"); addCom(m, "malanje", "Cambundi Catembo"); addCom(m, "malanje", "Dumba Cambango");
+m = addMun("malanje", "Caculama"); addCom(m, "malanje", "Caculama"); addCom(m, "malanje", "Caxinga");
+m = addMun("malanje", "Kiwaba Nzoji"); addCom(m, "malanje", "Kiwaba Nzoji"); addCom(m, "malanje", "Mufuma");
+m = addMun("malanje", "Luquembo"); addCom(m, "malanje", "Luquembo"); addCom(m, "malanje", "Dombo wa Zanga");
+m = addMun("malanje", "Cateco Cangola");
+m = addMun("malanje", "Mbanji ya Ngola"); addCom(m, "malanje", "Mbanji ya Ngola"); addCom(m, "malanje", "Cabombo");
+m = addMun("malanje", "Cuale");
+m = addMun("malanje", "Pungu a Ndongo");
+m = addMun("malanje", "Ngola Luiji"); addCom(m, "malanje", "Ngola Luiji"); addCom(m, "malanje", "Cambaxe");
+m = addMun("malanje", "Quihuhu"); addCom(m, "malanje", "Quihuhu"); addCom(m, "malanje", "Quinguengue");
+m = addMun("malanje", "Xandel"); addCom(m, "malanje", "Xandel"); addCom(m, "malanje", "Moma");
+m = addMun("malanje", "Cambo Suinginge");
+m = addMun("malanje", "Milando");
+m = addMun("malanje", "Quitapa");
+m = addMun("malanje", "Capunda"); addCom(m, "malanje", "Capunda"); addCom(m, "malanje", "Quimbango"); addCom(m, "malanje", "Cunga Palanga");
+m = addMun("malanje", "Muquixe");
+m = addMun("malanje", "Quêssua");
+
+// LUNDA-NORTE (19 Mun / 20 Com)
+m = addMun("lunda_norte", "Dundo", true); addCom(m, "lunda_norte", "Dundo"); addCom(m, "lunda_norte", "Luachimo");
+m = addMun("lunda_norte", "Cuilo"); addCom(m, "lunda_norte", "Cuilo"); addCom(m, "lunda_norte", "Caluango");
+m = addMun("lunda_norte", "Lubalo"); addCom(m, "lunda_norte", "Lubalo"); addCom(m, "lunda_norte", "Muvuluoge");
+m = addMun("lunda_norte", "Capenda Camulemba"); addCom(m, "lunda_norte", "Capenda Camulemba"); addCom(m, "lunda_norte", "Xinge");
+m = addMun("lunda_norte", "Cuango");
+m = addMun("lunda_norte", "Lucapa"); addCom(m, "lunda_norte", "Lucapa"); addCom(m, "lunda_norte", "Camissombo");
+m = addMun("lunda_norte", "Cambulo"); addCom(m, "lunda_norte", "Nzage"); addCom(m, "lunda_norte", "Cachimo");
+m = addMun("lunda_norte", "Xá Muteba");
+m = addMun("lunda_norte", "Caungula");
+m = addMun("lunda_norte", "Lóvua");
+m = addMun("lunda_norte", "Chitato");
+m = addMun("lunda_norte", "Xá Cassau"); addCom(m, "lunda_norte", "Xá Cassau"); addCom(m, "lunda_norte", "Capaia");
+m = addMun("lunda_norte", "Camaxilo");
+m = addMun("lunda_norte", "Luangue");
+m = addMun("lunda_norte", "Luremo");
+m = addMun("lunda_norte", "Canzar"); addCom(m, "lunda_norte", "Canzar"); addCom(m, "lunda_norte", "Luia");
+m = addMun("lunda_norte", "Cassanje Calucala"); addCom(m, "lunda_norte", "Cassanje Calucala"); addCom(m, "lunda_norte", "Iongo");
+m = addMun("lunda_norte", "Mussungue"); addCom(m, "lunda_norte", "Mussungue"); addCom(m, "lunda_norte", "Caita");
+m = addMun("lunda_norte", "Cafunfo");
+
+// LUNDA-SUL (14 Mun / 4 Com)
+m = addMun("lunda_sul", "Saurimo", true); addCom(m, "lunda_sul", "Saurimo"); addCom(m, "lunda_sul", "Mona Quimbundo");
+m = addMun("lunda_sul", "Muconda");
+m = addMun("lunda_sul", "Cacolo");
+m = addMun("lunda_sul", "Dala");
+m = addMun("lunda_sul", "Chiluage");
+m = addMun("lunda_sul", "Cassai-Sul");
+m = addMun("lunda_sul", "Xassengue"); addCom(m, "lunda_sul", "Xassengue"); addCom(m, "lunda_sul", "Cucumbi");
+m = addMun("lunda_sul", "Alto Chicapa");
+m = addMun("lunda_sul", "Sombo");
+m = addMun("lunda_sul", "Muriege");
+m = addMun("lunda_sul", "Luma Cassai");
+m = addMun("lunda_sul", "Cazage");
+m = addMun("lunda_sul", "Muangueji");
+m = addMun("lunda_sul", "Cassengo");
+
+// ─── TODO: PROVÍNCIAS RESTANTES ─────────────────────────────────────────────
+// Faltam os Anexos XII a XXI para:
+// Moxico, Moxico Leste, Bié, Huambo, Benguela, Namibe, Huíla, Cunene, Cubango, Cuando.
+// O teu agente deve usar a mesma estrutura `addMun` e `addCom` quando receberes os PDFs.
+
+export const MUNICIPALITIES_BY_PROVINCE = new Map<string, Municipality[]>();
+for (const m of MUNICIPALITIES) {
+  const list = MUNICIPALITIES_BY_PROVINCE.get(m.provinceId) ?? [];
+  list.push(m);
+  MUNICIPALITIES_BY_PROVINCE.set(m.provinceId, list);
+}
+
+export const COMMUNES_BY_MUNICIPALITY = new Map<string, Commune[]>();
+for (const c of COMMUNES) {
+  const list = COMMUNES_BY_MUNICIPALITY.get(c.municipalityId) ?? [];
+  list.push(c);
+  COMMUNES_BY_MUNICIPALITY.set(c.municipalityId, list);
+}
+```
+
+---
+
+# BLOCO 3: Geometria e Interface
+
+## 3. `src/utils/provinceGeometry.ts`
+
+```ts
+import { ANGOLA_VIEWBOX, ANGOLA_PROJECTED_PROVINCES } from "../data/angolaVectorMapData";
+import type { ProvinceId } from "../types/geography";
+
+export interface ProvinceBounds {
+  minX: number; minY: number; maxX: number; maxY: number;
+  width: number; height: number; viewBox: string;
+}
+
+function parsePathBounds(pathD: string, fallbackCenter: [number, number]): ProvinceBounds {
+  const tokens = pathD.match(/-?\d+(?:\.\d+)?/g);
+  if (!tokens || tokens.length < 4) {
+    const [cx, cy] = fallbackCenter;
+    return { minX: cx - 50, minY: cy - 50, maxX: cx + 50, maxY: cy + 50, width: 100, height: 100, viewBox: `${cx - 50} ${cy - 50} 100 100` };
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < tokens.length - 1; i += 2) {
+    const x = Number(tokens[i]), y = Number(tokens[i + 1]);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  }
+  const rawW = Math.max(12, maxX - minX), rawH = Math.max(12, maxY - minY);
+  const padX = Math.max(rawW * 0.24, 16), padY = Math.max(rawH * 0.24, 16);
+  let vbW = Math.max(rawW + padX * 2, 88), vbH = Math.max(rawH + padY * 2, 88);
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  const vbX = Math.max(-10, Math.min(510 - vbW, cx - vbW / 2));
+  const vbY = Math.max(-10, Math.min(560 - vbH, cy - vbH / 2));
+  return { minX, minY, maxX, maxY, width: rawW, height: rawH, viewBox: `${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}` };
+}
+
+const BOUNDS_CACHE: Record<string, ProvinceBounds> = {};
+for (const prov of ANGOLA_PROJECTED_PROVINCES) {
+  BOUNDS_CACHE[prov.provinceId] = parsePathBounds(prov.pathD, prov.center);
+}
+
+export function getProvinceBounds(provinceId: ProvinceId): ProvinceBounds {
+  return BOUNDS_CACHE[provinceId] || { minX: 0, minY: 0, maxX: 500, maxY: 550, width: 500, height: 550, viewBox: "0 0 500 550" };
+}
+
+export const ANGOLA_BBOX = { minLat: -18.0, maxLat: -4.4, minLon: 11.7, maxLon: 24.1 } as const;
+const VB = ANGOLA_VIEWBOX.split(" ").map(Number);
+
+/** Converte WGS84 para coordenadas SVG (fallback simples) */
+export function wgs84ToSvg(latitude: number, longitude: number): [number, number] {
+  const x = ((longitude - ANGOLA_BBOX.minLon) / (ANGOLA_BBOX.maxLon - ANGOLA_BBOX.minLon)) * VB[2];
+  const y = ((ANGOLA_BBOX.maxLat - latitude) / (ANGOLA_BBOX.maxLat - ANGOLA_BBOX.minLat)) * VB[3];
+  return [x, y];
+}
+
+export function getUnitMarkerPositions(provinceId: ProvinceId, count: number): Array<[number, number]> {
+  const projected = ANGOLA_PROJECTED_PROVINCES.find((p) => p.provinceId === provinceId);
+  if (!projected || count <= 0) return [];
+  const bounds = getProvinceBounds(provinceId);
+  const [cx, cy] = projected.center;
+  if (count === 1) return [[cx, cy]];
+  const spreadX = Math.min(Math.max(bounds.width * 0.22, 6), 24);
+  const spreadY = Math.min(Math.max(bounds.height * 0.2, 5), 20);
+  const offsets: Array<[number, number]> = [
+    [0, -spreadY * 0.35], [-spreadX * 0.75, spreadY * 0.45], [spreadX * 0.75, spreadY * 0.45],
+    [0, spreadY * 0.85], [-spreadX * 0.8, -spreadY * 0.6], [spreadX * 0.8, -spreadY * 0.6]
+  ];
+  return Array.from({ length: count }, (_, idx) => {
+    const [dx, dy] = offsets[idx % offsets.length];
+    return [Number((cx + dx).toFixed(1)), Number((cy + dy).toFixed(1))];
+  });
+}
+```
+
+## 4. `src/components/AngolaMap.tsx`
+
+```tsx
+import React, { useState, useEffect, useMemo } from 'react';
+import { ANGOLA_PROJECTED_PROVINCES, ProjectedProvince } from '../data/angolaVectorMapData';
+import { PROVINCE_BY_ID } from '../data/angolaGeography';
+import { getProvinceBounds, getUnitMarkerPositions, wgs84ToSvg } from '../utils/provinceGeometry';
+import type { ProvinceId } from '../types/geography';
+import type { TerritorialUnit } from '../types/territorialUnit';
+import { MapPin, Lock, ChevronDown, CheckCircle2, ZoomIn, ZoomOut, RotateCcw, X, Building2, Globe } from 'lucide-react';
+
+interface AngolaMapProps {
+  selectedProvinceId: ProvinceId;
+  onSelectProvince: (provinceId: ProvinceId) => void;
+  allowedProvinceIds: ProvinceId[] | 'ALL';
+  units?: TerritorialUnit[];
+  selectedUnitId?: string | null;
+  onSelectUnit?: (unit: TerritorialUnit) => void;
+}
+
+export const AngolaMap: React.FC<AngolaMapProps> = ({
+  selectedProvinceId, onSelectProvince, allowedProvinceIds, units = [], selectedUnitId, onSelectUnit
+}) => {
+  const [hoveredProvince, setHoveredProvince] = useState<ProjectedProvince | null>(null);
+  const [hoveredUnit, setHoveredUnit] = useState<TerritorialUnit | null>(null);
+  const [showSelectorDropdown, setShowSelectorDropdown] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const [showLabels, setShowLabels] = useState<boolean>(true);
+  const [jurisdictionNotice, setJurisdictionNotice] = useState<string | null>(null);
+  const [nationalOverviewActive, setNationalOverviewActive] = useState<boolean>(false);
+
+  const hasGlobalScope = allowedProvinceIds === 'ALL';
+  
+  const isProvinceAllowed = (provId: string) => {
+    if (hasGlobalScope) return true;
+    return allowedProvinceIds.includes(provId as ProvinceId);
+  };
+
+  useEffect(() => {
+    if (!hasGlobalScope) setNationalOverviewActive(false);
+    setZoomLevel(1); setHoveredUnit(null); setHoveredProvince(null); setShowSelectorDropdown(false);
+  }, [hasGlobalScope, selectedProvinceId]);
+
+  const handleProvinceClick = (prov: ProjectedProvince) => {
+    if (!isProvinceAllowed(prov.provinceId)) {
+      setJurisdictionNotice(`Jurisdição restrita. Acesso direto a ${prov.name} negado.`);
+      return;
+    }
+    setJurisdictionNotice(null);
+    onSelectProvince(prov.provinceId);
+    if (hasGlobalScope && nationalOverviewActive) setNationalOverviewActive(false);
+  };
+
+  const isProvincialFocus = !hasGlobalScope || !nationalOverviewActive;
+  const currentProvinceMeta = PROVINCE_BY_ID.get(selectedProvinceId);
+  const provinceUnits = units.filter(u => u.provinceId === selectedProvinceId);
+
+  const selectedProjected = ANGOLA_PROJECTED_PROVINCES.find(p => p.provinceId === selectedProvinceId);
+  const provinceBounds = useMemo(() => getProvinceBounds(selectedProvinceId), [selectedProvinceId]);
+  const activeViewBox = isProvincialFocus ? provinceBounds.viewBox : '0 0 500 550';
+
+  const vbParts = activeViewBox.split(' ').map(Number);
+  const scaleFactor = Math.max(0.18, Math.min(1, (vbParts[2] || 500) / 500));
+  const markerPositions = useMemo(() => getUnitMarkerPositions(selectedProvinceId, provinceUnits.length), [selectedProvinceId, provinceUnits.length]);
+
+  return (
+    <div className="flex-1 min-h-0 w-full bg-[#0b192c] text-white rounded-2xl md:rounded-3xl p-2.5 md:p-3.5 shadow-2xl border border-blue-900/40 relative flex flex-col justify-between overflow-hidden">
+      {/* Cabeçalho */}
+      <div className="flex items-center justify-between gap-2 mb-1.5 px-0.5 shrink-0">
+        <div className="min-w-0">
+          <h2 className="text-[11px] md:text-xs font-bold tracking-wider text-slate-300 uppercase truncate">
+            {isProvincialFocus ? `Mapa Operacional · ${currentProvinceMeta?.name || selectedProvinceId}` : 'RDPA 2024 · 21 Províncias'}
+          </h2>
+          {isProvincialFocus && currentProvinceMeta && (
+            <p className="text-[10px] text-slate-400 truncate mt-0.5">
+              Capital: {currentProvinceMeta.capital} · {provinceUnits.length} {provinceUnits.length === 1 ? 'unidade' : 'unidades'}
+            </p>
+          )}
+        </div>
+        <span className="text-[10px] md:text-xs font-semibold text-white flex items-center gap-1 shrink-0">
+          <MapPin className="w-3 h-3 text-blue-400" />
+          {currentProvinceMeta?.code || selectedProvinceId.toUpperCase()}
+        </span>
+      </div>
+
+      {/* Aviso de jurisdição */}
+      {jurisdictionNotice && (
+        <div className="mb-1.5 px-2.5 py-1.5 rounded-lg bg-amber-950/85 border border-amber-500/60 text-amber-200 text-[11px] flex items-center justify-between gap-2 shrink-0">
+          <span className="flex items-center gap-1.5 min-w-0 truncate"><Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" /><span className="truncate">{jurisdictionNotice}</span></span>
+          <button type="button" onClick={() => setJurisdictionNotice(null)} className="text-amber-300 hover:text-white shrink-0"><X className="w-3.5 h-3.5" /></button>
+        </div>
+      )}
+
+      {/* Container do Mapa */}
+      <div className="relative flex-1 min-h-0 bg-[#cde4f0] rounded-xl overflow-hidden shadow-inner flex items-center justify-center border border-blue-950/20">
+        <div className="relative w-full h-full flex items-center justify-center p-1">
+          
+          <div className="absolute top-2 left-2 z-10 flex items-center gap-1 bg-white/85 backdrop-blur rounded-lg p-0.5 shadow border border-slate-300 text-slate-700 text-[10px]">
+            <button type="button" onClick={() => setZoomLevel(z => Math.min(z + 0.2, 2.2))} className="w-6 h-6 flex items-center justify-center hover:bg-slate-200 rounded"><ZoomIn className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => setZoomLevel(z => Math.max(z - 0.2, 0.8))} className="w-6 h-6 flex items-center justify-center hover:bg-slate-200 rounded"><ZoomOut className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => { setZoomLevel(1); setShowLabels(l => !l); }} className="w-6 h-6 flex items-center justify-center hover:bg-slate-200 rounded"><RotateCcw className="w-3 h-3" /></button>
+            {hasGlobalScope && (
+              <button type="button" onClick={() => { setZoomLevel(1); setNationalOverviewActive(p => !p); }} className="h-6 px-2 flex items-center gap-1 bg-slate-800 text-white hover:bg-slate-900 rounded font-semibold ml-0.5">
+                <Globe className="w-3 h-3" /><span>{isProvincialFocus ? 'Angola (21)' : 'Focar Província'}</span>
+              </button>
+            )}
+          </div>
+
+          <svg viewBox={activeViewBox} className="w-full h-full max-h-full filter drop-shadow-sm select-none transition-transform duration-200" style={{ transform: `scale(${zoomLevel})`, maxHeight: '100%' }}>
+            <defs>
+              <filter id="glow-selected" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy={2 * scaleFactor} stdDeviation={3 * scaleFactor} floodColor="#1e40af" floodOpacity="0.45" />
+              </filter>
+            </defs>
+
+            {!isProvincialFocus && (
+              <g className="select-none pointer-events-none">
+                <text x="25" y="240" fill="#0284c7" fontSize="11" fontWeight="700" letterSpacing="2" fontStyle="italic" opacity="0.75" transform="rotate(-90 25 240)">OCEANO ATLÂNTICO</text>
+              </g>
+            )}
+
+            {ANGOLA_PROJECTED_PROVINCES.map((prov) => {
+              const isSelected = selectedProvinceId === prov.provinceId;
+              const isHovered = hoveredProvince?.provinceId === prov.provinceId;
+              const allowed = isProvinceAllowed(prov.provinceId);
+
+              if (isProvincialFocus && !isSelected) {
+                return (
+                  <g key={prov.code} className="pointer-events-none">
+                    <path d={prov.pathD} fill="#e2e8f0" stroke="#94a3b8" strokeWidth={0.7 * scaleFactor} opacity={0.42} />
+                  </g>
+                );
+              }
+
+              let fill = prov.fillColor;
+              if (isSelected) fill = isProvincialFocus ? '#1d4ed8' : '#2563eb';
+              else if (isHovered) fill = '#60a5fa';
+              else if (!allowed) fill = '#cbd5e1';
+
+              return (
+                <g key={prov.code} className={isProvincialFocus ? 'cursor-default' : 'cursor-pointer'} onMouseEnter={() => !isProvincialFocus && setHoveredProvince(prov)} onMouseLeave={() => setHoveredProvince(null)} onClick={() => !isProvincialFocus && handleProvinceClick(prov)}>
+                  <path d={prov.pathD} fill={fill} stroke={isSelected ? '#1e3a8a' : isHovered ? '#1d4ed8' : '#64748b'} strokeWidth={(isSelected ? 2.4 : isHovered ? 1.8 : 0.8) * scaleFactor} filter={isSelected ? 'url(#glow-selected)' : undefined} opacity={!allowed && !isProvincialFocus ? 0.65 : 1} />
+                  {showLabels && !isProvincialFocus && (
+                    <text x={prov.center[0]} y={prov.center[1]} fill={isSelected ? '#ffffff' : '#1e293b'} fontSize={prov.code === 'LDA' || prov.code === 'ICB' || prov.code === 'CAB' ? '7.5' : '8.5'} fontWeight={isSelected ? '800' : '600'} textAnchor="middle" dominantBaseline="middle" className="pointer-events-none">{prov.name}</text>
+                  )}
+                </g>
+              );
+            })}
+
+            {isProvincialFocus && selectedProjected && (
+              <g>
+                {provinceUnits.map((u, idx) => {
+                  const pos = markerPositions[idx] || selectedProjected.center;
+                  const isUnitSelected = selectedUnitId === u.id;
+                  const isUnitHovered = hoveredUnit?.id === u.id;
+                  const color = u.type === 'COMANDO_PROVINCIAL' ? '#ef4444' : u.type === 'COMANDO_MUNICIPAL' ? '#f59e0b' : '#10b981';
+                  const r = (isUnitSelected || isUnitHovered ? 6.2 : 4.8) * scaleFactor;
+
+                  return (
+                    <g key={u.id} className="cursor-pointer" onMouseEnter={() => setHoveredUnit(u)} onMouseLeave={() => setHoveredUnit(null)} onClick={() => onSelectUnit?.(u)}>
+                      <circle cx={pos[0]} cy={pos[1]} r={r * 1.6} fill={color} opacity={0.22} />
+                      <circle cx={pos[0]} cy={pos[1]} r={r} fill={isUnitSelected || isUnitHovered ? '#f59e0b' : color} stroke="#ffffff" strokeWidth={1.6 * scaleFactor} />
+                      {showLabels && <text x={pos[0]} y={pos[1] + r + 7.5 * scaleFactor} fill="#ffffff" fontSize={7.2 * scaleFactor} fontWeight="700" textAnchor="middle" style={{ textShadow: '0 1px 2px rgba(15,23,42,0.95)' }}>{u.code}</text>}
+                    </g>
+                  );
+                })}
+              </g>
+            )}
+          </svg>
+
+          {isProvincialFocus && hoveredUnit && (
+            <div className="absolute top-2 right-2 bg-slate-900/95 text-white text-xs px-3 py-2.5 rounded-xl shadow-2xl pointer-events-none border border-slate-700 z-20 max-w-[235px]">
+              <div className="font-bold flex items-center justify-between gap-2 text-blue-300 pb-1 border-b border-slate-800">
+                <span className="flex items-center gap-1.5 truncate"><Building2 className="w-3.5 h-3.5 shrink-0" /><span className="truncate">{hoveredUnit.name}</span></span>
+                <span className="text-[10px] text-slate-400 font-mono shrink-0">{hoveredUnit.code}</span>
+              </div>
+              <div className="mt-1.5 space-y-1 text-[11px]">
+                <div className="flex justify-between text-slate-300"><span>Tipo:</span><strong className="text-white">{hoveredUnit.type}</strong></div>
+                <div className="flex justify-between text-slate-300"><span>Estado:</span><strong className="text-emerald-400">{hoveredUnit.status}</strong></div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Rodapé */}
+      {isProvincialFocus ? (
+        <div className="mt-2 pt-2 border-t border-blue-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 shrink-0">
+          <span className="font-semibold text-white truncate">Comando Provincial · {currentProvinceMeta?.name}</span>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {provinceUnits.map(u => (
+              <button key={u.id} type="button" onClick={() => onSelectUnit?.(u)} className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors ${selectedUnitId === u.id ? 'bg-blue-600 text-white border-blue-400' : 'bg-[#10233f] text-slate-300 border-blue-900/60 hover:bg-[#163055]'}`}>{u.code}</button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2.5 relative shrink-0">
+          <button type="button" onClick={() => setShowSelectorDropdown(!showSelectorDropdown)} className="w-full bg-[#0d1d33] hover:bg-[#132847] text-slate-300 hover:text-white text-xs md:text-sm py-2 px-4 rounded-xl flex items-center justify-center gap-2 border border-blue-900/50 transition-all group">
+            <span className="font-medium text-slate-300 group-hover:text-white">Focar província</span>
+            <span className="text-blue-400 font-bold">({currentProvinceMeta?.name})</span>
+            <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${showSelectorDropdown ? 'rotate-180' : ''}`} />
+          </button>
+          {showSelectorDropdown && (
+            <div className="absolute bottom-full mb-2 left-0 right-0 bg-[#0d1d33] border border-blue-700/60 rounded-2xl shadow-2xl p-2.5 z-30 max-h-72 overflow-y-auto">
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-1.5">
+                {ANGOLA_PROJECTED_PROVINCES.map((prov) => (
+                  <button key={prov.code} type="button" onClick={() => { onSelectProvince(prov.provinceId); setNationalOverviewActive(false); setShowSelectorDropdown(false); }} className={`px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between ${selectedProvinceId === prov.provinceId ? 'bg-blue-600 text-white font-bold' : 'hover:bg-blue-950/70 text-slate-200 bg-slate-900/40'}`}>
+                    <span className="truncate">{prov.name}</span>
+                    {selectedProvinceId === prov.provinceId && <CheckCircle2 className="w-3.5 h-3.5 text-white" />}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+```
+
+---
+
+# BLOCO 4: Dados Mock (SINCRA)
+
+## 5. `src/data/mockSincraData.ts`
+*(Nota: Usando apenas municípios que já têm IDs validados no `angolaGeography.ts` — Luanda, Cabinda e Zaire).*
+
+```ts
+import type { TerritorialUnit } from "../types/territorialUnit";
+
+export const MOCK_TERRITORIAL_UNITS: TerritorialUnit[] = [
+  {
+    id: "cmd-nac",
+    code: "CN",
+    name: "Comando Nacional",
+    type: "COMANDO_NACIONAL",
+    provinceId: "luanda",
+    provinceCode: "LDA",
+    municipalityId: "luanda__ingombota",
+    parentId: null,
+    ancestorIds: [],
+    coordinates: { latitude: -8.8389, longitude: 13.2894, verification: "VERIFIED" },
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "cmd-prov-lda",
+    code: "CP-LDA",
+    name: "Comando Provincial de Luanda",
+    type: "COMANDO_PROVINCIAL",
+    provinceId: "luanda",
+    provinceCode: "LDA",
+    municipalityId: "luanda__ingombota",
+    parentId: "cmd-nac",
+    ancestorIds: ["cmd-nac"],
+    coordinates: { latitude: -8.8390, longitude: 13.2894, verification: "VERIFIED" },
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "cmd-mun-viana",
+    code: "CM-VIA",
+    name: "Comando Municipal de Viana",
+    type: "COMANDO_MUNICIPAL",
+    provinceId: "luanda",
+    provinceCode: "LDA",
+    municipalityId: "luanda__viana",
+    parentId: "cmd-prov-lda",
+    ancestorIds: ["cmd-nac", "cmd-prov-lda"],
+    coordinates: { latitude: -8.9042, longitude: 13.3747, verification: "VERIFIED" },
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "esq-viana-sede",
+    code: "ESQ-VIA",
+    name: "Esquadra da Sede (Viana)",
+    type: "ESQUADRA",
+    provinceId: "luanda",
+    provinceCode: "LDA",
+    municipalityId: "luanda__viana",
+    parentId: "cmd-mun-viana",
+    ancestorIds: ["cmd-nac", "cmd-prov-lda", "cmd-mun-viana"],
+    coordinates: { latitude: -8.9042, longitude: 13.3747, verification: "UNVERIFIED" },
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "esq-belas-talatona",
+    code: "ESQ-TAL",
+    name: "Esquadra de Talatona",
+    type: "ESQUADRA",
+    provinceId: "luanda",
+    provinceCode: "LDA",
+    municipalityId: "luanda__talatona",
+    communeId: "luanda__talatona__talatona",
+    parentId: "cmd-prov-lda",
+    ancestorIds: ["cmd-nac", "cmd-prov-lda"],
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "cmd-prov-cab",
+    code: "CP-CAB",
+    name: "Comando Provincial de Cabinda",
+    type: "COMANDO_PROVINCIAL",
+    provinceId: "cabinda",
+    provinceCode: "CAB",
+    municipalityId: "cabinda__cabinda",
+    parentId: "cmd-nac",
+    ancestorIds: ["cmd-nac"],
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "posto-cab-tando",
+    code: "POST-TAN",
+    name: "Posto Policial de Tando Zinze",
+    type: "POSTO_POLICIAL",
+    provinceId: "cabinda",
+    provinceCode: "CAB",
+    municipalityId: "cabinda__tando_zinze",
+    communeId: "cabinda__tando_zinze__tando_zinze",
+    parentId: "cmd-prov-cab",
+    ancestorIds: ["cmd-nac", "cmd-prov-cab"],
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+  {
+    id: "cmd-prov-zai",
+    code: "CP-ZAI",
+    name: "Comando Provincial do Zaire",
+    type: "COMANDO_PROVINCIAL",
+    provinceId: "zaire",
+    provinceCode: "ZAI",
+    municipalityId: "zaire__mbanza_kongo",
+    parentId: "cmd-nac",
+    ancestorIds: ["cmd-nac"],
+    status: "ACTIVE",
+    createdAt: "2025-01-01T00:00:00Z",
+    updatedAt: "2025-01-01T00:00:00Z",
+    createdBy: "system",
+    updatedBy: "system",
+  },
+];
+```
+
+---
+
+# 🤔 O que pode faltar em seguida?
+
+Agora que tens os 4 Blocos prontos, a arquitetura base do SINCRA está estabelecida. Para o sistema estar 100% operacional e sem `TODO`, vais precisar de:
+
+### 1. Os Anexos que faltam da Lei 14/24 (Geografia)
+Faltam 10 províncias no `angolaGeography.ts`: **Moxico, Moxico Leste, Bié, Huambo, Benguela, Namibe, Huíla, Cunene, Cubango e Cuando**. Quando enviares os PDFs com estes Anexos, o teu agente só precisa de adicionar os blocos `addMun()` e `addCom()` no ficheiro (como fiz para as 11 províncias).
+
+### 2. As Firestore Security Rules (Segurança)
+A competência territorial está definida nos tipos (`jurisdiction.ts`), mas falta a regra no servidor (Firestore). O teu agente precisará de algo como:
+```javascript
+function isAuthorized(provinceId) {
+  return request.auth != null && 
+    (request.auth.token.role == 'ADMIN_NACIONAL' || 
+     request.auth.token.provinceIds.hasAny([provinceId]));
+}
+```
+
+### 3. O Repositório (FirestoreTerritorialRepository.ts)
+O código que liga os tipos ao Firestore. O teu agente precisa de criar a coleção `/territorial_units` e as funções `createUnit()`, `updateUnit()`, `fetchUnitsByProvince()`.
+
+### 4. Componentes de Formulário (Formulário de Unidade)
+O `AngolaMap.tsx` serve para visualizar e selecionar. Mas o SINCRA precisa de um formulário para **criar e editar** unidades (ex: `TerritorySelector.tsx` para os dropdowns de Província → Município → Comuna, e `UnitForm.tsx`).
+
+**Próximo passo:** Se já tens os outros PDFs, envia os Anexos em falta. Se não, dizes ao teu agente para implementar as *Security Rules* e o *Repository* com estes 4 Blocos, que a base já está pronta!

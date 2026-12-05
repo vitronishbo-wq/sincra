@@ -1,13 +1,16 @@
 import {
   Timestamp,
   doc,
+  getDoc,
   serverTimestamp,
   type DocumentData,
+  type Firestore,
   type QueryDocumentSnapshot,
   type WriteBatch,
-  type Firestore,
 } from 'firebase/firestore';
-import type { ActorContext, AuditAction, AuditLog, SyncMetadata } from '../../../types';
+import { normalizeProvinceId, provinceIdToLegacyName } from '../../../data/angolaGeography';
+import type { ActorContext, AuditAction, AuditLog, ProvinceId, SyncMetadata, Unit } from '../../../types';
+import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
 
 export function extractSyncMetadata(snap: QueryDocumentSnapshot<DocumentData>): SyncMetadata {
   const hasPendingWrites = snap.metadata.hasPendingWrites;
@@ -36,6 +39,107 @@ export function generateDocId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function mapUnitData(
+  id: string,
+  data: DocumentData,
+  syncMeta: SyncMetadata = { hasPendingWrites: false, fromCache: false, syncStatus: 'Confirmado' }
+): Unit {
+  const provinceId = normalizeProvinceId(
+    typeof data.provinceId === 'string' ? data.provinceId : String(data.provincia ?? 'luanda')
+  );
+  const rawCoords = data.coordenadas as Record<string, unknown> | null | undefined;
+  const coordenadas =
+    rawCoords &&
+    typeof rawCoords.latitude === 'number' &&
+    typeof rawCoords.longitude === 'number'
+      ? {
+          latitude: rawCoords.latitude,
+          longitude: rawCoords.longitude,
+          verification:
+            rawCoords.verification === 'VERIFIED'
+              ? ('VERIFIED' as const)
+              : ('PROVISIONAL' as const),
+        }
+      : null;
+
+  const unidadeSuperiorId =
+    typeof data.unidadeSuperiorId === 'string' && data.unidadeSuperiorId.length > 0
+      ? data.unidadeSuperiorId
+      : null;
+
+  return {
+    id,
+    nome: String(data.nome ?? ''),
+    codigo: String(data.codigo ?? ''),
+    provincia: provinceIdToLegacyName(provinceId),
+    provinceId,
+    tipoUnidade:
+      data.tipoUnidade ?? (unidadeSuperiorId ? 'ESQUADRA' : 'COMANDO_PROVINCIAL'),
+    municipalityId:
+      typeof data.municipalityId === 'string' && data.municipalityId.length > 0
+        ? data.municipalityId
+        : null,
+    communeId:
+      typeof data.communeId === 'string' && data.communeId.length > 0
+        ? data.communeId
+        : null,
+    unidadeSuperiorId,
+    ancestorIds: Array.isArray(data.ancestorIds) ? data.ancestorIds.map(String) : [],
+    coordenadas,
+    estado: data.estado === 'Inativa' ? 'Inativa' : 'Ativa',
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+    syncMeta,
+  };
+}
+
+export async function fetchUnitSnapshot(db: Firestore, unitId: string): Promise<Unit | null> {
+  const snap = await getDoc(doc(db, 'units', unitId));
+  if (!snap.exists()) return null;
+  return mapUnitData(snap.id, snap.data(), {
+    hasPendingWrites: snap.metadata.hasPendingWrites,
+    fromCache: snap.metadata.fromCache,
+    syncStatus: snap.metadata.hasPendingWrites ? 'Pendente' : 'Confirmado',
+  });
+}
+
+export function buildUnitAncestorChain(unit: Pick<Unit, 'id' | 'ancestorIds'> | null | undefined): string[] {
+  if (!unit) return [];
+  return Array.from(new Set([...unit.ancestorIds, unit.id]));
+}
+
+export function appendPiiRecordToBatch(
+  db: Firestore,
+  batch: WriteBatch,
+  params: {
+    entityType: 'inventory' | 'movements' | 'audit_logs';
+    entityId: string;
+    unidadeId: string;
+    provinceId: ProvinceId;
+    unidadeAncestorIds: string[];
+    responsavelNome?: string;
+    responsavelCargo?: string;
+    registadoPorNome?: string;
+    actorNome?: string;
+  }
+): string {
+  const piiId = `pii_${params.entityType}_${params.entityId}`;
+  batch.set(doc(db, 'pii_records', piiId), {
+    entityType: params.entityType,
+    entityId: params.entityId,
+    unidadeId: params.unidadeId,
+    provinceId: params.provinceId,
+    unidadeAncestorIds: params.unidadeAncestorIds,
+    responsavelNome: params.responsavelNome ?? '',
+    responsavelCargo: params.responsavelCargo ?? '',
+    registadoPorNome: params.registadoPorNome ?? '',
+    actorNome: params.actorNome ?? '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return piiId;
+}
+
 export function appendAuditToBatch(
   db: Firestore,
   batch: WriteBatch,
@@ -44,23 +148,46 @@ export function appendAuditToBatch(
     entidade: AuditLog['entidade'];
     entidadeId: string;
     unidadeId: string;
+    provinceId?: ProvinceId;
+    unidadeAncestorIds?: string[];
     actor: ActorContext;
     resumo: string;
   }
 ): string {
   const logId = generateDocId('log');
   const nowIso = new Date().toISOString();
+  const provinceId: ProvinceId =
+    params.provinceId ?? params.actor.provinceIds[0] ?? 'luanda';
+  const unidadeAncestorIds = Array.from(
+    new Set([...(params.unidadeAncestorIds ?? []), params.unidadeId])
+  );
+
+  // Separação documental de PII: audit_logs guarda apenas referência institucional;
+  // o nome real do utilizador fica isolado em /pii_records (negado aos Auditores).
   batch.set(doc(db, 'audit_logs', logId), {
     acao: params.acao,
     entidade: params.entidade,
     entidadeId: params.entidadeId,
     unidadeId: params.unidadeId,
+    provinceId,
+    unidadeAncestorIds,
     actorUid: params.actor.uid,
-    actorNome: params.actor.nome,
+    actorNome: PROTECTED_PII_PLACEHOLDER,
     actorRole: params.actor.role,
+    piiProtected: true,
     resumo: params.resumo.slice(0, 300),
     dataHora: nowIso,
     createdAt: serverTimestamp(),
   });
+
+  appendPiiRecordToBatch(db, batch, {
+    entityType: 'audit_logs',
+    entityId: logId,
+    unidadeId: params.unidadeId,
+    provinceId,
+    unidadeAncestorIds,
+    actorNome: params.actor.nome,
+  });
+
   return logId;
 }

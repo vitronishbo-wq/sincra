@@ -1,3 +1,7 @@
+import type { ProvinceId } from './geography';
+import type { AnyUserRole, RoleCode, ScopeMode, ScopeType } from './jurisdiction';
+import type { UnitCoordinates, UnitType } from './territorialUnit';
+
 export const ANGOLA_PROVINCES = [
   'Bengo',
   'Benguela',
@@ -67,8 +71,15 @@ export type PersonnelStatus = (typeof PERSONNEL_STATUSES)[number];
 export const UNIT_STATUSES = ['Ativa', 'Inativa'] as const;
 export type UnitStatus = (typeof UNIT_STATUSES)[number];
 
-export const USER_ROLES = ['Administrador', 'Operador', 'Auditor'] as const;
-export type UserRole = (typeof USER_ROLES)[number];
+export const USER_ROLES: readonly RoleCode[] = [
+  'ADMIN_NACIONAL',
+  'ADMIN_PROVINCIAL',
+  'ADMIN_MUNICIPAL',
+  'OPERADOR',
+  'AUDITOR_NACIONAL',
+  'AUDITOR_PROVINCIAL',
+] as const;
+export type UserRole = AnyUserRole;
 
 export const USER_STATUSES = ['Ativo', 'Bloqueado'] as const;
 export type UserStatus = (typeof USER_STATUSES)[number];
@@ -78,7 +89,13 @@ export interface Unit {
   nome: string;
   codigo: string;
   provincia: AngolaProvince;
+  provinceId: ProvinceId;
+  tipoUnidade: UnitType;
+  municipalityId: string | null;
+  communeId: string | null;
   unidadeSuperiorId: string | null;
+  ancestorIds: string[];
+  coordenadas: UnitCoordinates | null;
   estado: UnitStatus;
   createdAt: string;
   updatedAt: string;
@@ -88,8 +105,13 @@ export interface Unit {
 export interface CreateUnitInput {
   nome: string;
   codigo: string;
-  provincia: AngolaProvince;
+  provincia?: AngolaProvince;
+  provinceId: ProvinceId;
+  tipoUnidade: UnitType;
+  municipalityId: string | null;
+  communeId: string | null;
   unidadeSuperiorId: string | null;
+  coordenadas: UnitCoordinates | null;
   estado: UnitStatus;
 }
 
@@ -103,6 +125,8 @@ export interface Personnel {
   numeroMatricula: string;
   cargo: string;
   unidadeId: string;
+  provinceId?: ProvinceId;
+  unidadeAncestorIds?: string[];
   estado: PersonnelStatus;
   createdAt: string;
   updatedAt: string;
@@ -125,8 +149,13 @@ export interface AppUser {
   uid: string;
   nome: string;
   email: string;
-  role: UserRole;
+  role: AnyUserRole;
   unidadeId: string;
+  scopeType?: ScopeType;
+  scopeMode?: ScopeMode;
+  scopeUnitId?: string | null;
+  provinceIds?: ProvinceId[];
+  status?: UserStatus;
   estado: UserStatus;
   createdAt: string;
   updatedAt: string;
@@ -137,16 +166,24 @@ export interface ProvisionUserInput {
   nome: string;
   email: string;
   password: string;
-  role: UserRole;
+  role: RoleCode;
   unidadeId: string;
+  scopeType: ScopeType;
+  scopeMode: ScopeMode;
+  scopeUnitId: string | null;
+  provinceIds: ProvinceId[];
   estado: UserStatus;
 }
 
 export interface UpdateUserInput {
   uid: string;
   nome: string;
-  role: UserRole;
+  role: RoleCode;
   unidadeId: string;
+  scopeType: ScopeType;
+  scopeMode: ScopeMode;
+  scopeUnitId: string | null;
+  provinceIds: ProvinceId[];
   estado: UserStatus;
 }
 
@@ -158,8 +195,11 @@ export interface Asset {
   modelo: string;
   dataAquisicao: string;
   unidadeId: string;
+  provinceId?: ProvinceId;
+  unidadeAncestorIds?: string[];
   responsavelAtualId: string | null;
   responsavelAtualNome: string;
+  piiProtected?: boolean;
   estado: AssetStatus;
   observacoes: string;
   createdAt: string;
@@ -192,11 +232,15 @@ export interface Movement {
   bemNumeroSerie: string;
   unidadeOrigemId: string;
   unidadeDestinoId: string;
+  unitScopeIds?: string[];
+  provinceScopeIds?: ProvinceId[];
+  ancestorScopeIds?: string[];
   responsavelRecebedorId: string | null;
   responsavelRecebedorNome: string;
   responsavelRecebedorCargo: string;
   registadoPorUid: string;
   registadoPorNome: string;
+  piiProtected?: boolean;
   docReferencia: string;
   observacoes: string;
   estadoBemResultante: AssetStatus;
@@ -219,35 +263,73 @@ export type AuditAction =
   | 'BOOTSTRAP_ADMIN'
   | 'UNIT_CREATE'
   | 'UNIT_UPDATE'
+  | 'UNIT_MIGRATE'
   | 'PERSONNEL_CREATE'
   | 'PERSONNEL_UPDATE'
   | 'USER_PROVISION'
   | 'USER_UPDATE'
   | 'ASSET_CREATE'
   | 'ASSET_UPDATE'
-  | 'MOVEMENT_REGISTER';
+  | 'MOVEMENT_REGISTER'
+  | 'CATALOG_SEED'
+  | 'MUNICIPALITY_CREATE'
+  | 'MUNICIPALITY_UPDATE'
+  | 'COMMUNE_CREATE'
+  | 'COMMUNE_UPDATE';
 
 export interface AuditLog {
   id: string;
   acao: AuditAction;
-  entidade: 'units' | 'personnel' | 'users' | 'inventory' | 'movements' | 'system';
+  entidade:
+    | 'units'
+    | 'personnel'
+    | 'users'
+    | 'inventory'
+    | 'movements'
+    | 'system'
+    | 'municipalities'
+    | 'communes';
   entidadeId: string;
   unidadeId: string;
+  provinceId?: ProvinceId;
+  unidadeAncestorIds?: string[];
   actorUid: string;
   actorNome: string;
-  actorRole: UserRole;
+  actorRole: AnyUserRole;
+  piiProtected?: boolean;
   resumo: string;
   dataHora: string;
   createdAt: string;
   syncMeta: SyncMetadata;
 }
 
+export interface PiiRecord {
+  id: string;
+  entityType: 'inventory' | 'movements' | 'audit_logs';
+  entityId: string;
+  unidadeId: string;
+  provinceId: ProvinceId;
+  unidadeAncestorIds: string[];
+  responsavelNome?: string;
+  responsavelCargo?: string;
+  registadoPorNome?: string;
+  actorNome?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ActorContext {
   uid: string;
   nome: string;
   email: string;
-  role: UserRole;
+  role: RoleCode;
+  rawRole: AnyUserRole;
+  isLegacyCompat: boolean;
   unidadeId: string;
+  scopeType: ScopeType;
+  scopeMode: ScopeMode;
+  scopeUnitId: string | null;
+  provinceIds: ProvinceId[];
 }
 
 export interface BootstrapStatus {

@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { ActorContext, NetworkSyncState } from '../types';
+import { ROLE_LABELS, type ActorContext, type NetworkSyncState } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type NavRoute =
@@ -170,7 +170,7 @@ export function AppShell({
             </div>
             <div className="min-w-0 text-xs">
               <div className="font-semibold text-white truncate">{actor.nome}</div>
-              <div className="text-[11px] text-slate-300 truncate">{actor.role}</div>
+              <div className="text-[11px] text-slate-300 truncate">{ROLE_LABELS[actor.role]}</div>
               <div className="text-[11px] text-slate-400 truncate">{unitName}</div>
             </div>
           </div>
@@ -259,7 +259,7 @@ export function AppShell({
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-white truncate">{actor.nome}</div>
                   <div className="text-xs text-slate-300 truncate">
-                    {actor.role} · {unitName}
+                    {ROLE_LABELS[actor.role]} · {unitName}
                   </div>
                 </div>
               </div>

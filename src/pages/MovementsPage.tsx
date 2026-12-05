@@ -12,8 +12,8 @@ import {
   type Unit,
 } from '../types';
 import { buildMovementsCsv, downloadCsvFile } from '../utils/csv';
-import { maskPersonName } from '../utils/masking';
-import { isCriticalMovementBlockedOffline } from '../utils/permissions';
+import { isAuditorRole, maskPersonName } from '../utils/masking';
+import { isCriticalMovementBlockedOffline, isUnitWithinScope } from '../utils/permissions';
 
 interface MovementsPageProps {
   actor: ActorContext;
@@ -35,7 +35,7 @@ export function MovementsPage({
   onError,
 }: MovementsPageProps) {
   const repos = getRepositories();
-  const canWrite = actor.role !== 'Auditor';
+  const canWrite = !isAuditorRole(actor.role);
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
 
   const [search, setSearch] = useState('');
@@ -82,13 +82,16 @@ export function MovementsPage({
     }
 
     const chosenPerson = personnel.find((p) => p.id === responsavelId);
+    const destId = tipo === 'Transferência' ? unidadeDestinoId : selectedAsset.unidadeId;
+    const originUnit = units.find((u) => u.id === selectedAsset.unidadeId) ?? null;
+    const destUnit = units.find((u) => u.id === destId) ?? null;
     setSubmitting(true);
     try {
       await repos.movements.registerMovement(
         {
           tipo,
           bemId: selectedAsset.id,
-          unidadeDestinoId: tipo === 'Transferência' ? unidadeDestinoId : selectedAsset.unidadeId,
+          unidadeDestinoId: destId,
           responsavelRecebedorId: chosenPerson ? chosenPerson.id : null,
           responsavelRecebedorNome: chosenPerson ? chosenPerson.nomeCompleto : '',
           responsavelRecebedorCargo: chosenPerson ? chosenPerson.cargo : '',
@@ -97,7 +100,9 @@ export function MovementsPage({
         },
         selectedAsset,
         actor,
-        isOnline
+        isOnline,
+        originUnit,
+        destUnit
       );
       setModalOpen(false);
       setBemId('');
@@ -309,7 +314,7 @@ export function MovementsPage({
                     >
                       <option value="">Selecionar Unidade</option>
                       {units
-                        .filter((u) => u.estado === 'Ativa')
+                        .filter((u) => u.estado === 'Ativa' && isUnitWithinScope(u, actor))
                         .map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.nome}

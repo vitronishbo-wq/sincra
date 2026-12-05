@@ -1,2 +1,5 @@
 export * from './domain';
+export * from './geography';
+export * from './jurisdiction';
+export * from './territorialUnit';
 export * from './repositories';

@@ -1,17 +1,29 @@
-import { Plus, X } from 'lucide-react';
+import { Plus, Shield, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
+import { PROVINCES } from '../data/angolaGeography';
 import { getRepositories } from '../services/repositories';
 import {
-  USER_ROLES,
+  ROLE_LABELS,
   USER_STATUSES,
   type ActorContext,
   type AppUser,
+  type ProvinceId,
+  type RoleCode,
+  type ScopeMode,
+  type ScopeType,
   type Unit,
-  type UserRole,
   type UserStatus,
 } from '../types';
-import { canAdminModifyUser, canManageUsers } from '../utils/permissions';
+import {
+  canAdminModifyUser,
+  canManageUsers,
+  defaultScopeForRole,
+  getAllowedProvinceIds,
+  getAssignableRolesForCreator,
+  isUnitWithinScope,
+  resolveTerritorialScope,
+} from '../utils/permissions';
 
 interface UsersPageProps {
   actor: ActorContext;
@@ -24,7 +36,13 @@ interface UsersPageProps {
 export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageProps) {
   const repos = getRepositories();
   const isAdmin = canManageUsers(actor.role);
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+  const assignableRoles = useMemo(() => getAssignableRolesForCreator(actor), [actor]);
+  const allowedProvinces = useMemo(() => getAllowedProvinceIds(actor), [actor]);
+  const scopedUnits = useMemo(
+    () => units.filter((u) => isUnitWithinScope(u, actor)),
+    [actor, units]
+  );
+  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AppUser | null>(null);
@@ -33,9 +51,17 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('Operador');
+  const [role, setRole] = useState<RoleCode>(assignableRoles[0] ?? 'OPERADOR');
   const [unidadeId, setUnidadeId] = useState(actor.unidadeId);
+  const [scopeType, setScopeType] = useState<ScopeType>('UNIT');
+  const [scopeMode, setScopeMode] = useState<ScopeMode>('EXACT');
+  const [provinceIds, setProvinceIds] = useState<ProvinceId[]>(actor.provinceIds);
   const [estado, setEstado] = useState<UserStatus>('Ativo');
+
+  const availableProvinceList = useMemo(() => {
+    if (allowedProvinces === 'ALL') return PROVINCES;
+    return PROVINCES.filter((p) => allowedProvinces.includes(p.id));
+  }, [allowedProvinces]);
 
   if (!isAdmin) {
     return (
@@ -45,14 +71,29 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
     );
   }
 
+  const syncDefaultsForRole = (nextRole: RoleCode, targetUnitId: string) => {
+    const def = defaultScopeForRole(nextRole);
+    setRole(nextRole);
+    setScopeType(def.scopeType);
+    setScopeMode(def.scopeMode);
+    if (def.scopeMode === 'NATIONAL') {
+      setProvinceIds([]);
+    } else {
+      const unitProv = unitMap.get(targetUnitId)?.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+      setProvinceIds([unitProv]);
+    }
+  };
+
   const openCreate = () => {
+    const firstRole = assignableRoles[assignableRoles.length > 1 ? 1 : 0] ?? 'OPERADOR';
+    const firstUnitId = scopedUnits[0]?.id ?? actor.unidadeId;
     setEditing(null);
     setNome('');
     setEmail('');
     setPassword('');
-    setRole('Operador');
-    setUnidadeId(units[0]?.id ?? actor.unidadeId);
+    setUnidadeId(firstUnitId);
     setEstado('Ativo');
+    syncDefaultsForRole(firstRole, firstUnitId);
     setModalOpen(true);
   };
 
@@ -62,14 +103,28 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
       onError(check.reason ?? 'Operação bloqueada.');
       return;
     }
+    const targetUnit = unitMap.get(u.unidadeId);
+    const resolved = resolveTerritorialScope(u, targetUnit?.provinceId);
     setEditing(u);
     setNome(u.nome);
     setEmail(u.email);
     setPassword('');
-    setRole(u.role);
+    const nextRole = assignableRoles.includes(resolved.role)
+      ? resolved.role
+      : assignableRoles[0] ?? 'OPERADOR';
+    setRole(nextRole);
     setUnidadeId(u.unidadeId);
+    setScopeType(resolved.scopeType);
+    setScopeMode(resolved.scopeMode);
+    setProvinceIds(resolved.provinceIds);
     setEstado(u.estado);
     setModalOpen(true);
+  };
+
+  const toggleProvince = (pid: ProvinceId) => {
+    setProvinceIds((prev) =>
+      prev.includes(pid) ? prev.filter((item) => item !== pid) : [...prev, pid]
+    );
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -78,6 +133,17 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
       onError('Provisionamento de utilizadores requer ligação online.');
       return;
     }
+
+    const effectiveScopeUnitId = scopeMode === 'NATIONAL' ? null : unidadeId;
+    const effectiveProvinces =
+      scopeMode === 'NATIONAL'
+        ? []
+        : provinceIds.length > 0
+          ? provinceIds
+          : unitMap.get(unidadeId)
+            ? [unitMap.get(unidadeId)!.provinceId]
+            : actor.provinceIds;
+
     setSubmitting(true);
     try {
       if (editing) {
@@ -87,6 +153,10 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
             nome,
             role,
             unidadeId,
+            scopeType,
+            scopeMode,
+            scopeUnitId: effectiveScopeUnitId,
+            provinceIds: effectiveProvinces,
             estado,
           },
           actor
@@ -99,6 +169,10 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
             password,
             role,
             unidadeId,
+            scopeType,
+            scopeMode,
+            scopeUnitId: effectiveScopeUnitId,
+            provinceIds: effectiveProvinces,
             estado,
           },
           actor
@@ -115,16 +189,26 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="text-sm font-medium text-slate-700">Gestão Institucional de Utilizadores</div>
-        <button
-          type="button"
-          disabled={!isOnline}
-          onClick={openCreate}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50 shrink-0"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Provisionar Utilizador
-        </button>
+        <div>
+          <div className="text-sm font-semibold text-[#13233D]">
+            Gestão Territorial de Utilizadores
+          </div>
+          <div className="text-xs text-slate-500 mt-0.5">
+            O seu perfil ({ROLE_LABELS[actor.role]}) apenas pode atribuir perfis e âmbitos iguais ou
+            inferiores à sua competência.
+          </div>
+        </div>
+        {assignableRoles.length > 0 && (
+          <button
+            type="button"
+            disabled={!isOnline}
+            onClick={openCreate}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50 shrink-0"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Provisionar Utilizador
+          </button>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
@@ -134,30 +218,50 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
               <th className="py-3 px-4 whitespace-nowrap">Nome</th>
               <th className="py-3 px-4 whitespace-nowrap">Email</th>
               <th className="py-3 px-4 whitespace-nowrap">Perfil</th>
+              <th className="py-3 px-4 whitespace-nowrap">Âmbito Territorial</th>
               <th className="py-3 px-4 whitespace-nowrap">Unidade</th>
               <th className="py-3 px-4 whitespace-nowrap">Estado</th>
               <th className="py-3 px-4 whitespace-nowrap">Sincronização</th>
-              <th className="py-3 px-4 whitespace-nowrap text-right">Ação</th>
+              <th className="py-3 px-4 whitespace-nowrap text-right">Acção</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm text-[#1E293B]">
             {users.map((u) => {
               const isSelf = u.uid === actor.uid;
+              const uUnit = unitMap.get(u.unidadeId);
+              const resolved = resolveTerritorialScope(u, uUnit?.provinceId);
+              const scopeSummary =
+                resolved.scopeMode === 'NATIONAL'
+                  ? 'Nacional'
+                  : resolved.scopeType === 'PROVINCE'
+                    ? `Provincial (${resolved.provinceIds.join(', ') || '—'})`
+                    : resolved.scopeMode === 'SUBTREE'
+                      ? 'Sub-árvore Unidade'
+                      : 'Unidade Exacta';
+
               return (
                 <tr key={u.uid} className="hover:bg-slate-50/80">
                   <td className="py-3 px-4 whitespace-nowrap font-medium">{u.nome}</td>
                   <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">{u.email}</td>
-                  <td className="py-3 px-4 whitespace-nowrap">{u.role}</td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {unitMap.get(u.unidadeId) ?? u.unidadeId}
+                  <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">
+                    {ROLE_LABELS[resolved.role]}
+                    {resolved.isLegacyCompat && (
+                      <span className="ml-1.5 text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
+                        Legado
+                      </span>
+                    )}
                   </td>
+                  <td className="py-3 px-4 whitespace-nowrap text-xs text-slate-600">
+                    {scopeSummary}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap">{uUnit?.nome ?? u.unidadeId}</td>
                   <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{u.estado}</td>
                   <td className="py-3 px-4 whitespace-nowrap">
                     <SyncBadge status={u.syncMeta.syncStatus} />
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap text-right">
                     {isSelf ? (
-                      <span className="text-xs text-slate-400">Sessão Atual</span>
+                      <span className="text-xs text-slate-400">Sessão Actual</span>
                     ) : (
                       <button
                         type="button"
@@ -178,9 +282,10 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4">
-          <div className="w-full sm:max-w-md rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5">
+          <div className="w-full sm:max-w-lg rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="text-base font-bold text-[#13233D]">
+              <h2 className="text-base font-bold text-[#13233D] flex items-center gap-2">
+                <Shield className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
                 {editing ? 'Editar Utilizador' : 'Provisionar Utilizador'}
               </h2>
               <button
@@ -206,7 +311,7 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
               </div>
 
               {!editing && (
-                <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
                     <input
@@ -232,20 +337,20 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
                       className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
                     />
                   </div>
-                </>
+                </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Perfil</label>
                   <select
                     value={role}
-                    onChange={(e) => setRole(e.target.value as UserRole)}
+                    onChange={(e) => syncDefaultsForRole(e.target.value as RoleCode, unidadeId)}
                     className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
-                    {USER_ROLES.map((r) => (
+                    {assignableRoles.map((r) => (
                       <option key={r} value={r}>
-                        {r}
+                        {ROLE_LABELS[r]}
                       </option>
                     ))}
                   </select>
@@ -267,24 +372,55 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Unidade de Referência
+                </label>
                 <select
                   value={unidadeId}
-                  onChange={(e) => setUnidadeId(e.target.value)}
+                  onChange={(e) => {
+                    const nextUnitId = e.target.value;
+                    setUnidadeId(nextUnitId);
+                    if (scopeMode !== 'NATIONAL') {
+                      const prov = unitMap.get(nextUnitId)?.provinceId;
+                      if (prov && provinceIds.length === 0) {
+                        setProvinceIds([prov]);
+                      }
+                    }
+                  }}
                   className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
-                  {units.map((u) => (
+                  {scopedUnits.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.nome}
+                      {u.nome} ({u.provincia})
                     </option>
                   ))}
                 </select>
               </div>
 
+              {scopeMode !== 'NATIONAL' && scopeType === 'PROVINCE' && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[#13233D]">
+                    Províncias da Competência
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto">
+                    {availableProvinceList.map((p) => (
+                      <label key={p.id} className="inline-flex items-center gap-1.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={provinceIds.includes(p.id)}
+                          onChange={() => toggleProvince(p.id)}
+                        />
+                        <span className="truncate">{p.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[46px] rounded-lg bg-[#182945] text-sm font-medium text-white hover:bg-[#1E3356] disabled:opacity-50"
+                className="w-full min-h-[46px] rounded-lg bg-[#13294B] text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
               >
                 {submitting ? 'A guardar...' : 'Guardar'}
               </button>

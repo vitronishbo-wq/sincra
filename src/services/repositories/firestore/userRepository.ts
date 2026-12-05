@@ -7,20 +7,62 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  where,
   writeBatch,
+  type DocumentData,
 } from 'firebase/firestore';
 import type {
   ActorContext,
   AppUser,
   IUserRepository,
+  ProvinceId,
   ProvisionUserInput,
+  RepositoryScope,
   SnapshotCallbacks,
+  SyncMetadata,
   UpdateUserInput,
 } from '../../../types';
-import { canAdminModifyUser } from '../../../utils/permissions';
+import {
+  canAdminModifyUser,
+  canManageUsers,
+  validateUserScopeAssignment,
+} from '../../../utils/permissions';
 import { getFirebaseServices, withProvisioningAuth } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
-import { appendAuditToBatch, extractSyncMetadata, timestampToIso } from './mappers';
+import {
+  appendAuditToBatch,
+  buildUnitAncestorChain,
+  extractSyncMetadata,
+  fetchUnitSnapshot,
+  timestampToIso,
+} from './mappers';
+
+function mapUserDoc(uid: string, data: DocumentData, syncMeta: SyncMetadata): AppUser {
+  const estado = (data.status ?? data.estado ?? 'Ativo') as AppUser['estado'];
+  return {
+    uid,
+    nome: String(data.nome ?? ''),
+    email: String(data.email ?? ''),
+    role: data.role,
+    unidadeId: String(data.unidadeId ?? ''),
+    scopeType: data.scopeType,
+    scopeMode: data.scopeMode,
+    scopeUnitId:
+      typeof data.scopeUnitId === 'string' && data.scopeUnitId.length > 0
+        ? data.scopeUnitId
+        : data.scopeUnitId === null
+          ? null
+          : undefined,
+    provinceIds: Array.isArray(data.provinceIds)
+      ? (data.provinceIds.map(String) as ProvinceId[])
+      : undefined,
+    status: estado,
+    estado,
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+    syncMeta,
+  };
+}
 
 export const firestoreUserRepository: IUserRepository = {
   async getByUid(uid: string): Promise<AppUser | null> {
@@ -31,53 +73,52 @@ export const firestoreUserRepository: IUserRepository = {
     try {
       const snap = await getDoc(doc(services.db, 'users', uid));
       if (!snap.exists()) return null;
-      const data = snap.data();
-      return {
-        uid: snap.id,
-        nome: String(data.nome ?? ''),
-        email: String(data.email ?? ''),
-        role: data.role,
-        unidadeId: String(data.unidadeId ?? ''),
-        estado: data.estado ?? 'Ativo',
-        createdAt: timestampToIso(data.createdAt),
-        updatedAt: timestampToIso(data.updatedAt),
-        syncMeta: {
-          hasPendingWrites: snap.metadata.hasPendingWrites,
-          fromCache: snap.metadata.fromCache,
-          syncStatus: snap.metadata.hasPendingWrites ? 'Pendente' : 'Confirmado',
-        },
-      };
+      return mapUserDoc(snap.id, snap.data(), {
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+        fromCache: snap.metadata.fromCache,
+        syncStatus: snap.metadata.hasPendingWrites ? 'Pendente' : 'Confirmado',
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path, services.auth);
     }
   },
 
-  subscribeAll(cb: SnapshotCallbacks<AppUser>) {
+  subscribeScoped(scope: RepositoryScope, cb: SnapshotCallbacks<AppUser>) {
     const services = getFirebaseServices();
     if (!services) {
       cb.onData([]);
       return () => {};
     }
 
-    const q = query(collection(services.db, 'users'), orderBy('nome', 'asc'));
+    const colRef = collection(services.db, 'users');
+    const anchorId = scope.scopeUnitId ?? scope.unidadeId;
+    let q;
+
+    if (scope.scopeMode === 'NATIONAL') {
+      q = query(colRef, orderBy('nome', 'asc'));
+    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
+      q = query(
+        colRef,
+        where('provinceIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
+        orderBy('nome', 'asc')
+      );
+    } else if (scope.scopeMode === 'SUBTREE' && anchorId) {
+      q = query(
+        colRef,
+        where('unidadeAncestorIds', 'array-contains', anchorId),
+        orderBy('nome', 'asc')
+      );
+    } else {
+      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('nome', 'asc'));
+    }
+
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: AppUser[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            uid: d.id,
-            nome: String(data.nome ?? ''),
-            email: String(data.email ?? ''),
-            role: data.role,
-            unidadeId: String(data.unidadeId ?? ''),
-            estado: data.estado ?? 'Ativo',
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: AppUser[] = snapshot.docs.map((d) =>
+          mapUserDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
         cb.onData(items);
       },
       (error) => {
@@ -91,7 +132,7 @@ export const firestoreUserRepository: IUserRepository = {
   },
 
   async provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string> {
-    if (actor.role !== 'Administrador') {
+    if (!canManageUsers(actor.role)) {
       throw new Error('Apenas Administradores podem provisionar utilizadores.');
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -99,6 +140,30 @@ export const firestoreUserRepository: IUserRepository = {
     }
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
+
+    const targetUnit = await fetchUnitSnapshot(services.db, input.unidadeId);
+    if (!targetUnit) {
+      throw new Error('A unidade seleccionada não existe.');
+    }
+
+    const effectiveProvinceIds: ProvinceId[] =
+      input.scopeMode === 'NATIONAL'
+        ? []
+        : input.provinceIds.length > 0
+          ? input.provinceIds
+          : [targetUnit.provinceId];
+
+    const scopeCheck = validateUserScopeAssignment(
+      actor,
+      input.role,
+      input.scopeType,
+      input.scopeMode,
+      effectiveProvinceIds,
+      targetUnit
+    );
+    if (!scopeCheck.allowed) {
+      throw new Error(scopeCheck.reason ?? 'Âmbito territorial inválido.');
+    }
 
     const createdUid = await withProvisioningAuth(async (secondaryAuth) => {
       const cred = await createUserWithEmailAndPassword(
@@ -112,7 +177,11 @@ export const firestoreUserRepository: IUserRepository = {
       return uid;
     });
 
+    const unidadeAncestorIds = buildUnitAncestorChain(targetUnit);
+    const effectiveScopeUnitId =
+      input.scopeMode === 'NATIONAL' ? null : input.scopeUnitId ?? input.unidadeId;
     const batch = writeBatch(services.db);
+
     try {
       batch.set(doc(services.db, 'users', createdUid), {
         uid: createdUid,
@@ -120,7 +189,13 @@ export const firestoreUserRepository: IUserRepository = {
         email: input.email.trim().toLowerCase(),
         role: input.role,
         unidadeId: input.unidadeId,
+        scopeType: input.scopeType,
+        scopeMode: input.scopeMode,
+        scopeUnitId: effectiveScopeUnitId,
+        provinceIds: effectiveProvinceIds,
+        unidadeAncestorIds,
         estado: input.estado,
+        status: input.estado,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -130,6 +205,8 @@ export const firestoreUserRepository: IUserRepository = {
         entidade: 'users',
         entidadeId: createdUid,
         unidadeId: input.unidadeId,
+        provinceId: targetUnit.provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Provisionado: ${input.nome.trim()} (${input.role})`,
       });
@@ -153,13 +230,47 @@ export const firestoreUserRepository: IUserRepository = {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
 
+    const targetUnit = await fetchUnitSnapshot(services.db, input.unidadeId);
+    if (!targetUnit) {
+      throw new Error('A unidade seleccionada não existe.');
+    }
+
+    const effectiveProvinceIds: ProvinceId[] =
+      input.scopeMode === 'NATIONAL'
+        ? []
+        : input.provinceIds.length > 0
+          ? input.provinceIds
+          : [targetUnit.provinceId];
+
+    const scopeCheck = validateUserScopeAssignment(
+      actor,
+      input.role,
+      input.scopeType,
+      input.scopeMode,
+      effectiveProvinceIds,
+      targetUnit
+    );
+    if (!scopeCheck.allowed) {
+      throw new Error(scopeCheck.reason ?? 'Âmbito territorial inválido.');
+    }
+
+    const unidadeAncestorIds = buildUnitAncestorChain(targetUnit);
+    const effectiveScopeUnitId =
+      input.scopeMode === 'NATIONAL' ? null : input.scopeUnitId ?? input.unidadeId;
     const batch = writeBatch(services.db);
+
     try {
       batch.update(doc(services.db, 'users', input.uid), {
         nome: input.nome.trim(),
         role: input.role,
         unidadeId: input.unidadeId,
+        scopeType: input.scopeType,
+        scopeMode: input.scopeMode,
+        scopeUnitId: effectiveScopeUnitId,
+        provinceIds: effectiveProvinceIds,
+        unidadeAncestorIds,
         estado: input.estado,
+        status: input.estado,
         updatedAt: serverTimestamp(),
       });
 
@@ -168,6 +279,8 @@ export const firestoreUserRepository: IUserRepository = {
         entidade: 'users',
         entidadeId: input.uid,
         unidadeId: input.unidadeId,
+        provinceId: targetUnit.provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Atualização de utilizador: ${input.nome.trim()} -> ${input.role} (${input.estado})`,
       });

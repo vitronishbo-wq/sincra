@@ -1,4 +1,5 @@
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { normalizeProvinceId, provinceIdToLegacyName } from '../../../data/angolaGeography';
 import type { BootstrapAdminInput, BootstrapStatus, IBootstrapRepository } from '../../../types';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
@@ -30,14 +31,22 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
     if (!services) throw new Error('Firebase não configurado.');
 
     const firstUnitId = generateDocId('unit');
+    const provinceId = normalizeProvinceId(input.provincia);
+    const provincia = provinceIdToLegacyName(provinceId);
     const batch = writeBatch(services.db);
 
     try {
       batch.set(doc(services.db, 'units', firstUnitId), {
         nome: input.unidadeNome.trim(),
         codigo: input.unidadeCodigo.trim().toUpperCase(),
-        provincia: input.provincia,
+        provincia,
+        provinceId,
+        tipoUnidade: 'COMANDO_NACIONAL',
+        municipalityId: null,
+        communeId: null,
         unidadeSuperiorId: null,
+        ancestorIds: [],
+        coordenadas: null,
         estado: 'Ativa',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -47,9 +56,15 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
         uid: input.uid,
         nome: input.nome.trim(),
         email: input.email.trim().toLowerCase(),
-        role: 'Administrador',
+        role: 'ADMIN_NACIONAL',
         unidadeId: firstUnitId,
+        scopeType: 'NATIONAL',
+        scopeMode: 'NATIONAL',
+        scopeUnitId: null,
+        provinceIds: [],
+        unidadeAncestorIds: [firstUnitId],
         estado: 'Ativo',
+        status: 'Ativo',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -66,14 +81,22 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
         entidade: 'system',
         entidadeId: 'bootstrap',
         unidadeId: firstUnitId,
+        provinceId,
+        unidadeAncestorIds: [firstUnitId],
         actor: {
           uid: input.uid,
           nome: input.nome.trim(),
           email: input.email.trim().toLowerCase(),
-          role: 'Administrador',
+          role: 'ADMIN_NACIONAL',
+          rawRole: 'ADMIN_NACIONAL',
+          isLegacyCompat: false,
           unidadeId: firstUnitId,
+          scopeType: 'NATIONAL',
+          scopeMode: 'NATIONAL',
+          scopeUnitId: null,
+          provinceIds: [],
         },
-        resumo: `Configuração inicial: ${input.nome.trim()} (${input.unidadeNome.trim()})`,
+        resumo: `Configuração inicial (Administrador Nacional): ${input.nome.trim()} (${input.unidadeNome.trim()})`,
       });
 
       await batch.commit();

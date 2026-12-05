@@ -10,6 +10,7 @@ import {
   type Unit,
 } from '../types';
 import { buildPersonnelCsv, downloadCsvFile } from '../utils/csv';
+import { isAuditorRole } from '../utils/masking';
 import { canWritePersonnel } from '../utils/permissions';
 
 interface PersonnelPageProps {
@@ -46,7 +47,7 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
     );
   }, [personnel, search]);
 
-  if (actor.role === 'Auditor') {
+  if (isAuditorRole(actor.role)) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
         Dados nominais ocultos ao perfil Auditor (Sigilo PII).
@@ -78,19 +79,21 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
     e.preventDefault();
     if (!canWrite) return;
 
+    const effectiveUnitId = actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId;
+    const selectedUnit = units.find((u) => u.id === effectiveUnitId) ?? null;
     setSubmitting(true);
     try {
       const payload = {
         nomeCompleto,
         numeroMatricula,
         cargo,
-        unidadeId: actor.role === 'Operador' ? actor.unidadeId : unidadeId,
+        unidadeId: effectiveUnitId,
         estado,
       };
       if (editing) {
-        await repos.personnel.update({ ...payload, id: editing.id }, actor);
+        await repos.personnel.update({ ...payload, id: editing.id }, actor, selectedUnit);
       } else {
-        await repos.personnel.create(payload, actor);
+        await repos.personnel.create(payload, actor, selectedUnit);
       }
       setModalOpen(false);
     } catch (err) {
@@ -288,8 +291,8 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
                 <select
-                  value={actor.role === 'Operador' ? actor.unidadeId : unidadeId}
-                  disabled={actor.role === 'Operador'}
+                  value={actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId}
+                  disabled={actor.scopeMode === 'EXACT'}
                   onChange={(e) => setUnidadeId(e.target.value)}
                   className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
                 >

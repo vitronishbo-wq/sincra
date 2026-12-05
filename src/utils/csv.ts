@@ -1,5 +1,5 @@
-import type { Asset, AuditLog, Movement, Personnel, Unit, UserRole } from '../types';
-import { maskMatricula, maskPersonName } from './masking';
+import type { AnyUserRole, Asset, AuditLog, Movement, Personnel, Unit } from '../types';
+import { isAuditorRole, maskMatricula, maskPersonName } from './masking';
 
 const FORMULA_PREFIX_RE = /^[\s\u0000-\u001f]*[=+\-@\t\r]/;
 
@@ -35,7 +35,7 @@ export function formatUnitsMap(units: Unit[]): Map<string, string> {
 export function buildInventoryCsv(
   assets: Asset[],
   units: Unit[],
-  role: UserRole
+  role: AnyUserRole
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -72,7 +72,7 @@ export function buildInventoryCsv(
 export function buildMovementsCsv(
   movements: Movement[],
   units: Unit[],
-  role: UserRole
+  role: AnyUserRole
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -99,7 +99,7 @@ export function buildMovementsCsv(
     unitMap.get(m.unidadeOrigemId) ?? m.unidadeOrigemId,
     unitMap.get(m.unidadeDestinoId) ?? m.unidadeDestinoId,
     maskPersonName(m.responsavelRecebedorNome, role),
-    m.responsavelRecebedorCargo || '—',
+    isAuditorRole(role) ? '—' : m.responsavelRecebedorCargo || '—',
     maskPersonName(m.registadoPorNome, role),
     m.docReferencia,
     m.estadoBemResultante,
@@ -113,7 +113,7 @@ export function buildMovementsCsv(
 export function buildPersonnelCsv(
   personnel: Personnel[],
   units: Unit[],
-  role: UserRole
+  role: AnyUserRole
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -142,7 +142,7 @@ export function buildPersonnelCsv(
 export function buildAuditCsv(
   logs: AuditLog[],
   units: Unit[],
-  role: UserRole
+  role: AnyUserRole
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [

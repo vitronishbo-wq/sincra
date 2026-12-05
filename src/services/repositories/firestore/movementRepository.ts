@@ -7,6 +7,7 @@ import {
   serverTimestamp,
   where,
   writeBatch,
+  type DocumentData,
 } from 'firebase/firestore';
 import type {
   ActorContext,
@@ -14,9 +15,13 @@ import type {
   CreateMovementInput,
   IMovementRepository,
   Movement,
+  ProvinceId,
   RepositoryScope,
   SnapshotCallbacks,
+  SyncMetadata,
+  Unit,
 } from '../../../types';
+import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
 import {
   canRegisterMovement,
   canTransitionAssetStatus,
@@ -24,7 +29,45 @@ import {
 } from '../../../utils/permissions';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
-import { appendAuditToBatch, extractSyncMetadata, generateDocId, timestampToIso } from './mappers';
+import {
+  appendAuditToBatch,
+  appendPiiRecordToBatch,
+  buildUnitAncestorChain,
+  extractSyncMetadata,
+  fetchUnitSnapshot,
+  generateDocId,
+  timestampToIso,
+} from './mappers';
+
+function mapMovementDoc(id: string, data: DocumentData, syncMeta: SyncMetadata): Movement {
+  return {
+    id,
+    tipo: data.tipo,
+    dataHora: String(data.dataHora ?? ''),
+    bemId: String(data.bemId ?? ''),
+    bemNumeroSerie: String(data.bemNumeroSerie ?? ''),
+    unidadeOrigemId: String(data.unidadeOrigemId ?? ''),
+    unidadeDestinoId: String(data.unidadeDestinoId ?? ''),
+    unitScopeIds: Array.isArray(data.unitScopeIds) ? data.unitScopeIds.map(String) : undefined,
+    provinceScopeIds: Array.isArray(data.provinceScopeIds)
+      ? (data.provinceScopeIds.map(String) as ProvinceId[])
+      : undefined,
+    ancestorScopeIds: Array.isArray(data.ancestorScopeIds)
+      ? data.ancestorScopeIds.map(String)
+      : undefined,
+    responsavelRecebedorId: data.responsavelRecebedorId ?? null,
+    responsavelRecebedorNome: String(data.responsavelRecebedorNome ?? ''),
+    responsavelRecebedorCargo: String(data.responsavelRecebedorCargo ?? ''),
+    registadoPorUid: String(data.registadoPorUid ?? ''),
+    registadoPorNome: String(data.registadoPorNome ?? ''),
+    piiProtected: Boolean(data.piiProtected),
+    docReferencia: String(data.docReferencia ?? ''),
+    observacoes: String(data.observacoes ?? ''),
+    estadoBemResultante: data.estadoBemResultante,
+    createdAt: timestampToIso(data.createdAt),
+    syncMeta,
+  };
+}
 
 export const firestoreMovementRepository: IMovementRepository = {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Movement>) {
@@ -35,37 +78,38 @@ export const firestoreMovementRepository: IMovementRepository = {
     }
 
     const colRef = collection(services.db, 'movements');
-    const q =
-      scope.role === 'Operador'
-        ? query(colRef, where('unitScopeIds', 'array-contains', scope.unidadeId), orderBy('createdAt', 'desc'))
-        : query(colRef, orderBy('createdAt', 'desc'));
+    const anchorId = scope.scopeUnitId ?? scope.unidadeId;
+    let q;
+
+    if (scope.scopeMode === 'NATIONAL') {
+      q = query(colRef, orderBy('createdAt', 'desc'));
+    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
+      q = query(
+        colRef,
+        where('unitScopeIds', 'array-contains', anchorId),
+        orderBy('createdAt', 'desc')
+      );
+    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
+      q = query(
+        colRef,
+        where('provinceScopeIds', 'array-contains-any', scope.provinceIds.slice(0, 10)),
+        orderBy('createdAt', 'desc')
+      );
+    } else {
+      q = query(
+        colRef,
+        where('ancestorScopeIds', 'array-contains', anchorId),
+        orderBy('createdAt', 'desc')
+      );
+    }
 
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Movement[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            tipo: data.tipo,
-            dataHora: String(data.dataHora ?? ''),
-            bemId: String(data.bemId ?? ''),
-            bemNumeroSerie: String(data.bemNumeroSerie ?? ''),
-            unidadeOrigemId: String(data.unidadeOrigemId ?? ''),
-            unidadeDestinoId: String(data.unidadeDestinoId ?? ''),
-            responsavelRecebedorId: data.responsavelRecebedorId ?? null,
-            responsavelRecebedorNome: String(data.responsavelRecebedorNome ?? ''),
-            responsavelRecebedorCargo: String(data.responsavelRecebedorCargo ?? ''),
-            registadoPorUid: String(data.registadoPorUid ?? ''),
-            registadoPorNome: String(data.registadoPorNome ?? ''),
-            docReferencia: String(data.docReferencia ?? ''),
-            observacoes: String(data.observacoes ?? ''),
-            estadoBemResultante: data.estadoBemResultante,
-            createdAt: timestampToIso(data.createdAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Movement[] = snapshot.docs.map((d) =>
+          mapMovementDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
         cb.onData(items);
       },
       (error) => {
@@ -82,9 +126,27 @@ export const firestoreMovementRepository: IMovementRepository = {
     input: CreateMovementInput,
     asset: Asset,
     actor: ActorContext,
-    isOnline: boolean
+    isOnline: boolean,
+    originUnit?: Unit | null,
+    destUnit?: Unit | null
   ): Promise<string> {
-    const perm = canRegisterMovement(actor.role, input.tipo, isOnline, asset.unidadeId, actor.unidadeId);
+    const services = getFirebaseServices();
+    if (!services) throw new Error('Firebase não configurado.');
+
+    const destinoUnitId = input.tipo === 'Transferência' ? input.unidadeDestinoId : asset.unidadeId;
+    const resolvedOrigin = originUnit ?? (await fetchUnitSnapshot(services.db, asset.unidadeId));
+    const resolvedDest =
+      destinoUnitId === asset.unidadeId
+        ? resolvedOrigin
+        : destUnit ?? (await fetchUnitSnapshot(services.db, destinoUnitId));
+
+    const perm = canRegisterMovement(
+      actor,
+      input.tipo,
+      isOnline,
+      resolvedOrigin ?? asset.unidadeId,
+      resolvedDest ?? destinoUnitId
+    );
     if (!perm.allowed) {
       throw new Error(perm.reason ?? 'Movimento não autorizado.');
     }
@@ -94,37 +156,67 @@ export const firestoreMovementRepository: IMovementRepository = {
       throw new Error(trans.reason ?? 'Transição de estado inválida.');
     }
 
-    const services = getFirebaseServices();
-    if (!services) throw new Error('Firebase não configurado.');
+    const originProvince: ProvinceId =
+      resolvedOrigin?.provinceId ?? asset.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+    const destProvince: ProvinceId = resolvedDest?.provinceId ?? originProvince;
+    const originAncestors = resolvedOrigin
+      ? buildUnitAncestorChain(resolvedOrigin)
+      : [asset.unidadeId];
+    const destAncestors = resolvedDest
+      ? buildUnitAncestorChain(resolvedDest)
+      : [destinoUnitId];
+
+    const unitScopeIds = Array.from(new Set([asset.unidadeId, destinoUnitId]));
+    const provinceScopeIds = Array.from(new Set([originProvince, destProvince]));
+    const ancestorScopeIds = Array.from(new Set([...originAncestors, ...destAncestors]));
 
     const movementId = generateDocId('mov');
     const nowIso = new Date().toISOString();
     const resultingStatus = resolveResultingAssetStatus(input.tipo);
-    const destinoUnitId = input.tipo === 'Transferência' ? input.unidadeDestinoId : asset.unidadeId;
-    const unitScopeIds = Array.from(new Set([asset.unidadeId, destinoUnitId]));
 
     const nextResponsavelId =
       resultingStatus === 'Em Arrecadação' || resultingStatus === 'Abatido'
         ? null
         : input.responsavelRecebedorId;
 
-    const nextResponsavelNome =
+    const realResponsavelNome =
       resultingStatus === 'Em Arrecadação'
         ? 'Arrecadação'
         : resultingStatus === 'Abatido'
           ? 'Abatido'
           : input.responsavelRecebedorNome.trim() || asset.responsavelAtualNome || 'Atribuído';
 
+    const publicResponsavelNome =
+      resultingStatus === 'Em Arrecadação'
+        ? 'Arrecadação'
+        : resultingStatus === 'Abatido'
+          ? 'Abatido'
+          : PROTECTED_PII_PLACEHOLDER;
+
+    const publicCargoLabel = input.responsavelRecebedorCargo.trim() ? 'Cargo Protegido' : '';
+
     const batch = writeBatch(services.db);
 
     try {
       batch.update(doc(services.db, 'inventory', asset.id), {
         unidadeId: destinoUnitId,
+        provinceId: destProvince,
+        unidadeAncestorIds: destAncestors,
         responsavelAtualId: nextResponsavelId,
-        responsavelAtualNome: nextResponsavelNome,
+        responsavelAtualNome: publicResponsavelNome,
+        piiProtected: true,
         estado: resultingStatus,
         observacoes: input.observacoes.trim() || asset.observacoes,
         updatedAt: serverTimestamp(),
+      });
+
+      appendPiiRecordToBatch(services.db, batch, {
+        entityType: 'inventory',
+        entityId: asset.id,
+        unidadeId: destinoUnitId,
+        provinceId: destProvince,
+        unidadeAncestorIds: destAncestors,
+        responsavelNome: realResponsavelNome,
       });
 
       batch.set(doc(services.db, 'movements', movementId), {
@@ -135,15 +227,29 @@ export const firestoreMovementRepository: IMovementRepository = {
         unidadeOrigemId: asset.unidadeId,
         unidadeDestinoId: destinoUnitId,
         unitScopeIds,
+        provinceScopeIds,
+        ancestorScopeIds,
         responsavelRecebedorId: input.responsavelRecebedorId || null,
-        responsavelRecebedorNome: nextResponsavelNome,
-        responsavelRecebedorCargo: input.responsavelRecebedorCargo.trim(),
+        responsavelRecebedorNome: publicResponsavelNome,
+        responsavelRecebedorCargo: publicCargoLabel,
         registadoPorUid: actor.uid,
-        registadoPorNome: actor.nome,
+        registadoPorNome: PROTECTED_PII_PLACEHOLDER,
+        piiProtected: true,
         docReferencia: input.docReferencia.trim(),
         observacoes: input.observacoes.trim(),
         estadoBemResultante: resultingStatus,
         createdAt: serverTimestamp(),
+      });
+
+      appendPiiRecordToBatch(services.db, batch, {
+        entityType: 'movements',
+        entityId: movementId,
+        unidadeId: asset.unidadeId,
+        provinceId: originProvince,
+        unidadeAncestorIds: ancestorScopeIds,
+        responsavelNome: realResponsavelNome,
+        responsavelCargo: input.responsavelRecebedorCargo.trim(),
+        registadoPorNome: actor.nome,
       });
 
       appendAuditToBatch(services.db, batch, {
@@ -151,6 +257,8 @@ export const firestoreMovementRepository: IMovementRepository = {
         entidade: 'movements',
         entidadeId: movementId,
         unidadeId: asset.unidadeId,
+        provinceId: originProvince,
+        unidadeAncestorIds: ancestorScopeIds,
         actor,
         resumo: `${input.tipo} · ${asset.numeroSerie} -> ${resultingStatus}`,
       });

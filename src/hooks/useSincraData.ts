@@ -6,15 +6,30 @@ import type {
   AppUser,
   Asset,
   AuditLog,
+  Commune,
   Movement,
+  Municipality,
   NetworkSyncState,
   Personnel,
+  PiiRecord,
+  RepositoryScope,
+  TerritorialCatalogLog,
   Unit,
 } from '../types';
+import {
+  isAuditorRole,
+  projectAssetForActor,
+  projectAuditLogForActor,
+  projectMovementForActor,
+} from '../utils/masking';
+import { canManageTerritorialCatalog, canManageUsers } from '../utils/permissions';
 import { useOnlineStatus } from './useOnlineStatus';
 
 export interface SincraDataState {
   units: Unit[];
+  municipalities: Municipality[];
+  communes: Commune[];
+  catalogLogs: TerritorialCatalogLog[];
   personnel: Personnel[];
   users: AppUser[];
   assets: Asset[];
@@ -34,11 +49,15 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
   const isOnline = useOnlineStatus();
 
   const [units, setUnits] = useState<Unit[]>([]);
+  const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
+  const [communes, setCommunes] = useState<Commune[]>([]);
+  const [catalogLogs, setCatalogLogs] = useState<TerritorialCatalogLog[]>([]);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
   const [users, setUsers] = useState<AppUser[]>([]);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [movements, setMovements] = useState<Movement[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [rawAssets, setRawAssets] = useState<Asset[]>([]);
+  const [rawMovements, setRawMovements] = useState<Movement[]>([]);
+  const [rawAuditLogs, setRawAuditLogs] = useState<AuditLog[]>([]);
+  const [piiRecords, setPiiRecords] = useState<PiiRecord[]>([]);
   const [loading, setLoading] = useState(Boolean(actor));
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -47,17 +66,29 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
   useEffect(() => {
     if (!actor) {
       setUnits([]);
+      setMunicipalities([]);
+      setCommunes([]);
+      setCatalogLogs([]);
       setPersonnel([]);
       setUsers([]);
-      setAssets([]);
-      setMovements([]);
-      setAuditLogs([]);
+      setRawAssets([]);
+      setRawMovements([]);
+      setRawAuditLogs([]);
+      setPiiRecords([]);
       setLoading(false);
       return;
     }
 
     setLoading(true);
-    const scope = { role: actor.role, unidadeId: actor.unidadeId };
+    const scope: RepositoryScope = {
+      role: actor.role,
+      unidadeId: actor.unidadeId,
+      scopeType: actor.scopeType,
+      scopeMode: actor.scopeMode,
+      scopeUnitId: actor.scopeUnitId,
+      provinceIds: actor.provinceIds,
+    };
+
     let loadedFlags = {
       units: false,
       assets: false,
@@ -80,7 +111,7 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
-      repos.units.subscribe({
+      repos.units.subscribe(scope, {
         onData: (items) => {
           setUnits(items);
           markLoaded('units');
@@ -90,9 +121,34 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     );
 
     unsubs.push(
+      repos.catalog.subscribeMunicipalities({
+        onData: setMunicipalities,
+        onError: handleSubError,
+      })
+    );
+
+    unsubs.push(
+      repos.catalog.subscribeCommunes({
+        onData: setCommunes,
+        onError: handleSubError,
+      })
+    );
+
+    if (canManageTerritorialCatalog(actor)) {
+      unsubs.push(
+        repos.catalog.subscribeLogs({
+          onData: setCatalogLogs,
+          onError: handleSubError,
+        })
+      );
+    } else {
+      setCatalogLogs([]);
+    }
+
+    unsubs.push(
       repos.inventory.subscribe(scope, {
         onData: (items) => {
-          setAssets(items);
+          setRawAssets(items);
           markLoaded('assets');
         },
         onError: handleSubError,
@@ -102,7 +158,7 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     unsubs.push(
       repos.movements.subscribe(scope, {
         onData: (items) => {
-          setMovements(items);
+          setRawMovements(items);
           markLoaded('movements');
         },
         onError: handleSubError,
@@ -112,27 +168,34 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     unsubs.push(
       repos.audit.subscribe(scope, {
         onData: (items) => {
-          setAuditLogs(items);
+          setRawAuditLogs(items);
           markLoaded('audit');
         },
         onError: handleSubError,
       })
     );
 
-    if (actor.role !== 'Auditor') {
+    if (!isAuditorRole(actor.role)) {
       unsubs.push(
         repos.personnel.subscribe(scope, {
           onData: setPersonnel,
           onError: handleSubError,
         })
       );
+      unsubs.push(
+        repos.pii.subscribe(scope, {
+          onData: setPiiRecords,
+          onError: handleSubError,
+        })
+      );
     } else {
       setPersonnel([]);
+      setPiiRecords([]);
     }
 
-    if (actor.role === 'Administrador') {
+    if (canManageUsers(actor.role)) {
       unsubs.push(
-        repos.users.subscribeAll({
+        repos.users.subscribeScoped(scope, {
           onData: setUsers,
           onError: handleSubError,
         })
@@ -146,19 +209,44 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     };
   }, [actor, repos]);
 
+  const piiByEntityKey = useMemo(() => {
+    const map = new Map<string, PiiRecord>();
+    for (const rec of piiRecords) {
+      map.set(`${rec.entityType}:${rec.entityId}`, rec);
+    }
+    return map;
+  }, [piiRecords]);
+
+  const assets = useMemo(() => {
+    if (!actor) return rawAssets;
+    return rawAssets.map((a) => projectAssetForActor(a, actor.role, piiByEntityKey));
+  }, [actor, piiByEntityKey, rawAssets]);
+
+  const movements = useMemo(() => {
+    if (!actor) return rawMovements;
+    return rawMovements.map((m) => projectMovementForActor(m, actor.role, piiByEntityKey));
+  }, [actor, piiByEntityKey, rawMovements]);
+
+  const auditLogs = useMemo(() => {
+    if (!actor) return rawAuditLogs;
+    return rawAuditLogs.map((l) => projectAuditLogForActor(l, actor.role, piiByEntityKey));
+  }, [actor, piiByEntityKey, rawAuditLogs]);
+
   const pendingWritesCount = useMemo(() => {
-    const countPending = <T extends { syncMeta: { hasPendingWrites: boolean } }>(list: T[]) =>
-      list.reduce((acc, item) => (item.syncMeta.hasPendingWrites ? acc + 1 : acc), 0);
+    const countPending = <T extends { syncMeta?: { hasPendingWrites: boolean } }>(list: T[]) =>
+      list.reduce((acc, item) => (item.syncMeta?.hasPendingWrites ? acc + 1 : acc), 0);
 
     return (
       countPending(units) +
+      countPending(municipalities) +
+      countPending(communes) +
       countPending(personnel) +
       countPending(users) +
       countPending(assets) +
       countPending(movements) +
       countPending(auditLogs)
     );
-  }, [assets, auditLogs, movements, personnel, units, users]);
+  }, [assets, auditLogs, communes, movements, municipalities, personnel, units, users]);
 
   // Revalida no servidor os bens que acabaram de sair da fila pendente ao sincronizar
   useEffect(() => {
@@ -194,6 +282,9 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
 
   return {
     units,
+    municipalities,
+    communes,
+    catalogLogs,
     personnel,
     users,
     assets,

@@ -11,6 +11,7 @@ import type {
   CreateUnitInput,
   Movement,
   Personnel,
+  PiiRecord,
   ProvisionUserInput,
   Unit,
   UpdateAssetInput,
@@ -18,6 +19,17 @@ import type {
   UpdateUnitInput,
   UpdateUserInput,
 } from './domain';
+import type {
+  Commune,
+  CreateCommuneInput,
+  CreateMunicipalityInput,
+  Municipality,
+  TerritorialCatalogLog,
+  UpdateCommuneInput,
+  UpdateMunicipalityInput,
+} from './geography';
+import type { RoleCode, ScopeMode, ScopeType } from './jurisdiction';
+import type { ProvinceId } from './geography';
 
 export type Unsubscribe = () => void;
 
@@ -27,8 +39,12 @@ export interface SnapshotCallbacks<T> {
 }
 
 export interface RepositoryScope {
-  role: ActorContext['role'];
+  role: RoleCode;
   unidadeId: string;
+  scopeType: ScopeType;
+  scopeMode: ScopeMode;
+  scopeUnitId: string | null;
+  provinceIds: ProvinceId[];
 }
 
 export interface IBootstrapRepository {
@@ -37,28 +53,44 @@ export interface IBootstrapRepository {
 }
 
 export interface IUnitRepository {
-  subscribe(cb: SnapshotCallbacks<Unit>): Unsubscribe;
-  create(input: CreateUnitInput, actor: ActorContext): Promise<string>;
-  update(input: UpdateUnitInput, actor: ActorContext): Promise<void>;
+  subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Unit>): Unsubscribe;
+  create(input: CreateUnitInput, actor: ActorContext, parentUnit?: Unit | null): Promise<string>;
+  update(input: UpdateUnitInput, actor: ActorContext, parentUnit?: Unit | null): Promise<void>;
+  migrateLegacyUnits(units: Unit[], actor: ActorContext): Promise<number>;
+}
+
+export interface ITerritorialCatalogRepository {
+  subscribeMunicipalities(cb: SnapshotCallbacks<Municipality>): Unsubscribe;
+  subscribeCommunes(cb: SnapshotCallbacks<Commune>): Unsubscribe;
+  subscribeLogs(cb: SnapshotCallbacks<TerritorialCatalogLog>): Unsubscribe;
+  createMunicipality(input: CreateMunicipalityInput, actor: ActorContext): Promise<string>;
+  updateMunicipality(input: UpdateMunicipalityInput, actor: ActorContext): Promise<void>;
+  createCommune(input: CreateCommuneInput, actor: ActorContext): Promise<string>;
+  updateCommune(input: UpdateCommuneInput, actor: ActorContext): Promise<void>;
+  seedOfficialCatalog(actor: ActorContext): Promise<{ municipalities: number; communes: number }>;
+}
+
+export interface IPiiRepository {
+  subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<PiiRecord>): Unsubscribe;
 }
 
 export interface IPersonnelRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Personnel>): Unsubscribe;
-  create(input: CreatePersonnelInput, actor: ActorContext): Promise<string>;
-  update(input: UpdatePersonnelInput, actor: ActorContext): Promise<void>;
+  create(input: CreatePersonnelInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
+  update(input: UpdatePersonnelInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
 }
 
 export interface IUserRepository {
   getByUid(uid: string): Promise<AppUser | null>;
-  subscribeAll(cb: SnapshotCallbacks<AppUser>): Unsubscribe;
+  subscribeScoped(scope: RepositoryScope, cb: SnapshotCallbacks<AppUser>): Unsubscribe;
   provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string>;
   updateUser(input: UpdateUserInput, actor: ActorContext): Promise<void>;
 }
 
 export interface IInventoryRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Asset>): Unsubscribe;
-  create(input: CreateAssetInput, actor: ActorContext): Promise<string>;
-  update(input: UpdateAssetInput, actor: ActorContext): Promise<void>;
+  create(input: CreateAssetInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
+  update(input: UpdateAssetInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
   revalidateFromServer(assetId: string): Promise<Asset | null>;
 }
 
@@ -68,7 +100,9 @@ export interface IMovementRepository {
     input: CreateMovementInput,
     asset: Asset,
     actor: ActorContext,
-    isOnline: boolean
+    isOnline: boolean,
+    originUnit?: Unit | null,
+    destUnit?: Unit | null
   ): Promise<string>;
 }
 
@@ -80,7 +114,10 @@ export interface IAuthService {
   onAuthStateChange(
     callback: (authUser: { uid: string; email: string | null; emailVerified: boolean } | null) => void
   ): Unsubscribe;
-  signIn(email: string, password: string): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
+  signIn(
+    email: string,
+    password: string
+  ): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
   signOut(): Promise<void>;
   sendVerificationEmail(): Promise<void>;
   reloadCurrentUser(): Promise<{ uid: string; email: string | null; emailVerified: boolean } | null>;
@@ -94,6 +131,8 @@ export interface SincraRepositories {
   auth: IAuthService;
   bootstrap: IBootstrapRepository;
   units: IUnitRepository;
+  catalog: ITerritorialCatalogRepository;
+  pii: IPiiRepository;
   personnel: IPersonnelRepository;
   users: IUserRepository;
   inventory: IInventoryRepository;

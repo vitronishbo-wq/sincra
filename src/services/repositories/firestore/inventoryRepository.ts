@@ -8,19 +8,57 @@ import {
   serverTimestamp,
   where,
   writeBatch,
+  type DocumentData,
 } from 'firebase/firestore';
 import type {
   ActorContext,
   Asset,
   CreateAssetInput,
   IInventoryRepository,
+  ProvinceId,
   RepositoryScope,
   SnapshotCallbacks,
+  SyncMetadata,
+  Unit,
   UpdateAssetInput,
 } from '../../../types';
+import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
+import { canManageUnits } from '../../../utils/permissions';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
-import { appendAuditToBatch, extractSyncMetadata, generateDocId, timestampToIso } from './mappers';
+import {
+  appendAuditToBatch,
+  appendPiiRecordToBatch,
+  buildUnitAncestorChain,
+  extractSyncMetadata,
+  fetchUnitSnapshot,
+  generateDocId,
+  timestampToIso,
+} from './mappers';
+
+function mapAssetDoc(id: string, data: DocumentData, syncMeta: SyncMetadata): Asset {
+  return {
+    id,
+    numeroSerie: String(data.numeroSerie ?? ''),
+    categoria: String(data.categoria ?? ''),
+    marca: String(data.marca ?? ''),
+    modelo: String(data.modelo ?? ''),
+    dataAquisicao: String(data.dataAquisicao ?? ''),
+    unidadeId: String(data.unidadeId ?? ''),
+    provinceId: data.provinceId as ProvinceId | undefined,
+    unidadeAncestorIds: Array.isArray(data.unidadeAncestorIds)
+      ? data.unidadeAncestorIds.map(String)
+      : undefined,
+    responsavelAtualId: data.responsavelAtualId ?? null,
+    responsavelAtualNome: String(data.responsavelAtualNome ?? ''),
+    piiProtected: Boolean(data.piiProtected),
+    estado: data.estado ?? 'Em Arrecadação',
+    observacoes: String(data.observacoes ?? ''),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+    syncMeta,
+  };
+}
 
 export const firestoreInventoryRepository: IInventoryRepository = {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Asset>) {
@@ -31,34 +69,34 @@ export const firestoreInventoryRepository: IInventoryRepository = {
     }
 
     const colRef = collection(services.db, 'inventory');
-    const q =
-      scope.role === 'Operador'
-        ? query(colRef, where('unidadeId', '==', scope.unidadeId), orderBy('updatedAt', 'desc'))
-        : query(colRef, orderBy('updatedAt', 'desc'));
+    const anchorId = scope.scopeUnitId ?? scope.unidadeId;
+    let q;
+
+    if (scope.scopeMode === 'NATIONAL') {
+      q = query(colRef, orderBy('updatedAt', 'desc'));
+    } else if (scope.scopeMode === 'EXACT' || !anchorId) {
+      q = query(colRef, where('unidadeId', '==', anchorId), orderBy('updatedAt', 'desc'));
+    } else if (scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
+      q = query(
+        colRef,
+        where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
+        orderBy('updatedAt', 'desc')
+      );
+    } else {
+      q = query(
+        colRef,
+        where('unidadeAncestorIds', 'array-contains', anchorId),
+        orderBy('updatedAt', 'desc')
+      );
+    }
 
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Asset[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            numeroSerie: String(data.numeroSerie ?? ''),
-            categoria: String(data.categoria ?? ''),
-            marca: String(data.marca ?? ''),
-            modelo: String(data.modelo ?? ''),
-            dataAquisicao: String(data.dataAquisicao ?? ''),
-            unidadeId: String(data.unidadeId ?? ''),
-            responsavelAtualId: data.responsavelAtualId ?? null,
-            responsavelAtualNome: String(data.responsavelAtualNome ?? ''),
-            estado: data.estado ?? 'Em Arrecadação',
-            observacoes: String(data.observacoes ?? ''),
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Asset[] = snapshot.docs.map((d) =>
+          mapAssetDoc(d.id, d.data(), extractSyncMetadata(d))
+        );
         cb.onData(items);
       },
       (error) => {
@@ -71,9 +109,26 @@ export const firestoreInventoryRepository: IInventoryRepository = {
     );
   },
 
-  async create(input: CreateAssetInput, actor: ActorContext): Promise<string> {
+  async create(
+    input: CreateAssetInput,
+    actor: ActorContext,
+    unit?: Unit | null
+  ): Promise<string> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
+
+    const resolvedUnit = unit ?? (await fetchUnitSnapshot(services.db, input.unidadeId));
+    const provinceId: ProvinceId =
+      resolvedUnit?.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+    const unidadeAncestorIds = resolvedUnit
+      ? buildUnitAncestorChain(resolvedUnit)
+      : [input.unidadeId];
+
+    const rawResp = input.responsavelAtualNome.trim() || 'Arrecadação';
+    const hasPersonalName =
+      Boolean(input.responsavelAtualId) ||
+      (rawResp !== 'Arrecadação' && rawResp !== 'Abatido');
+    const publicResp = hasPersonalName ? PROTECTED_PII_PLACEHOLDER : rawResp;
 
     const assetId = generateDocId('bem');
     const batch = writeBatch(services.db);
@@ -86,12 +141,24 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         modelo: input.modelo.trim(),
         dataAquisicao: input.dataAquisicao,
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         responsavelAtualId: input.responsavelAtualId || null,
-        responsavelAtualNome: input.responsavelAtualNome.trim() || 'Arrecadação',
+        responsavelAtualNome: publicResp,
+        piiProtected: true,
         estado: input.estado,
         observacoes: input.observacoes.trim(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+
+      appendPiiRecordToBatch(services.db, batch, {
+        entityType: 'inventory',
+        entityId: assetId,
+        unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
+        responsavelNome: rawResp,
       });
 
       appendAuditToBatch(services.db, batch, {
@@ -99,6 +166,8 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         entidade: 'inventory',
         entidadeId: assetId,
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Novo bem: ${input.numeroSerie.trim().toUpperCase()} (${input.categoria.trim()})`,
       });
@@ -110,41 +179,71 @@ export const firestoreInventoryRepository: IInventoryRepository = {
     }
   },
 
-  async update(input: UpdateAssetInput, actor: ActorContext): Promise<void> {
+  async update(
+    input: UpdateAssetInput,
+    actor: ActorContext,
+    unit?: Unit | null
+  ): Promise<void> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
+
+    const resolvedUnit = unit ?? (await fetchUnitSnapshot(services.db, input.unidadeId));
+    const provinceId: ProvinceId =
+      resolvedUnit?.provinceId ?? actor.provinceIds[0] ?? 'luanda';
+    const unidadeAncestorIds = resolvedUnit
+      ? buildUnitAncestorChain(resolvedUnit)
+      : [input.unidadeId];
+
+    const rawResp = input.responsavelAtualNome.trim() || 'Arrecadação';
+    const hasPersonalName =
+      Boolean(input.responsavelAtualId) ||
+      (rawResp !== 'Arrecadação' && rawResp !== 'Abatido');
+    const publicResp = hasPersonalName ? PROTECTED_PII_PLACEHOLDER : rawResp;
 
     const batch = writeBatch(services.db);
 
     try {
       const baseFields = {
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         responsavelAtualId: input.responsavelAtualId || null,
-        responsavelAtualNome: input.responsavelAtualNome.trim() || 'Arrecadação',
+        responsavelAtualNome: publicResp,
+        piiProtected: true,
         estado: input.estado,
         observacoes: input.observacoes.trim(),
         updatedAt: serverTimestamp(),
       };
 
-      const updatePayload =
-        actor.role === 'Administrador'
-          ? {
-              ...baseFields,
-              numeroSerie: input.numeroSerie.trim().toUpperCase(),
-              categoria: input.categoria.trim(),
-              marca: input.marca.trim(),
-              modelo: input.modelo.trim(),
-              dataAquisicao: input.dataAquisicao,
-            }
-          : baseFields;
+      const updatePayload = canManageUnits(actor.role)
+        ? {
+            ...baseFields,
+            numeroSerie: input.numeroSerie.trim().toUpperCase(),
+            categoria: input.categoria.trim(),
+            marca: input.marca.trim(),
+            modelo: input.modelo.trim(),
+            dataAquisicao: input.dataAquisicao,
+          }
+        : baseFields;
 
       batch.update(doc(services.db, 'inventory', input.id), updatePayload);
+
+      appendPiiRecordToBatch(services.db, batch, {
+        entityType: 'inventory',
+        entityId: input.id,
+        unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
+        responsavelNome: rawResp,
+      });
 
       appendAuditToBatch(services.db, batch, {
         acao: 'ASSET_UPDATE',
         entidade: 'inventory',
         entidadeId: input.id,
         unidadeId: input.unidadeId,
+        provinceId,
+        unidadeAncestorIds,
         actor,
         resumo: `Edição de bem ${input.numeroSerie.trim().toUpperCase()} (${input.estado})`,
       });
@@ -163,27 +262,11 @@ export const firestoreInventoryRepository: IInventoryRepository = {
     try {
       const snap = await getDocFromServer(doc(services.db, 'inventory', assetId));
       if (!snap.exists()) return null;
-      const data = snap.data();
-      return {
-        id: snap.id,
-        numeroSerie: String(data.numeroSerie ?? ''),
-        categoria: String(data.categoria ?? ''),
-        marca: String(data.marca ?? ''),
-        modelo: String(data.modelo ?? ''),
-        dataAquisicao: String(data.dataAquisicao ?? ''),
-        unidadeId: String(data.unidadeId ?? ''),
-        responsavelAtualId: data.responsavelAtualId ?? null,
-        responsavelAtualNome: String(data.responsavelAtualNome ?? ''),
-        estado: data.estado ?? 'Em Arrecadação',
-        observacoes: String(data.observacoes ?? ''),
-        createdAt: timestampToIso(data.createdAt),
-        updatedAt: timestampToIso(data.updatedAt),
-        syncMeta: {
-          hasPendingWrites: false,
-          fromCache: false,
-          syncStatus: 'Confirmado',
-        },
-      };
+      return mapAssetDoc(snap.id, snap.data(), {
+        hasPendingWrites: false,
+        fromCache: false,
+        syncStatus: 'Confirmado',
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, path, services.auth);
     }

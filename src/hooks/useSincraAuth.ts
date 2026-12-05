@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getFirebaseServices } from '../services/firebase/client';
 import { isFirebaseConfigured } from '../services/firebase/config';
 import { formatReadableSyncError } from '../services/firebase/errors';
 import { getRepositories } from '../services/repositories';
-import type { ActorContext, AppUser, BootstrapAdminInput } from '../types';
+import { fetchUnitSnapshot } from '../services/repositories/firestore/mappers';
+import type { ActorContext, AppUser, BootstrapAdminInput, ProvinceId } from '../types';
+import { resolveTerritorialScope } from '../utils/permissions';
 
 export type AuthPhase =
   | 'loading'
@@ -111,7 +114,7 @@ export function useSincraAuth() {
           return;
         }
 
-        if (profile.estado === 'Bloqueado') {
+        if (profile.estado === 'Bloqueado' || profile.status === 'Bloqueado') {
           await repos.auth.signOut();
           setState({
             phase: 'blocked',
@@ -125,6 +128,21 @@ export function useSincraAuth() {
           return;
         }
 
+        let unitProvinceFallback: ProvinceId | undefined;
+        if ((!profile.provinceIds || profile.provinceIds.length === 0) && profile.unidadeId) {
+          try {
+            const services = getFirebaseServices();
+            if (services) {
+              const anchorUnit = await fetchUnitSnapshot(services.db, profile.unidadeId);
+              unitProvinceFallback = anchorUnit?.provinceId;
+            }
+          } catch {
+            unitProvinceFallback = undefined;
+          }
+        }
+
+        const resolvedScope = resolveTerritorialScope(profile, unitProvinceFallback);
+
         setState({
           phase: 'authenticated',
           authUid: authUser.uid,
@@ -134,8 +152,14 @@ export function useSincraAuth() {
             uid: profile.uid,
             nome: profile.nome,
             email: profile.email,
-            role: profile.role,
+            role: resolvedScope.role,
+            rawRole: resolvedScope.rawRole,
+            isLegacyCompat: resolvedScope.isLegacyCompat,
             unidadeId: profile.unidadeId,
+            scopeType: resolvedScope.scopeType,
+            scopeMode: resolvedScope.scopeMode,
+            scopeUnitId: resolvedScope.scopeUnitId,
+            provinceIds: resolvedScope.provinceIds,
           },
           bootstrapInitialized: bootstrap.initialized,
           error: null,

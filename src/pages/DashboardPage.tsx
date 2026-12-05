@@ -21,8 +21,8 @@ import {
   type Unit,
 } from '../types';
 import { buildMovementsCsv, downloadCsvFile } from '../utils/csv';
-import { maskPersonName } from '../utils/masking';
-import { isCriticalMovementBlockedOffline } from '../utils/permissions';
+import { isAuditorRole, maskPersonName } from '../utils/masking';
+import { isCriticalMovementBlockedOffline, isUnitWithinScope } from '../utils/permissions';
 
 interface DashboardPageProps {
   actor: ActorContext;
@@ -112,7 +112,7 @@ export function DashboardPage({
 
   const recentMovements = useMemo(() => movements.slice(0, 8), [movements]);
 
-  const canWrite = actor.role !== 'Auditor';
+  const canWrite = !isAuditorRole(actor.role);
   const blockedOffline = isCriticalMovementBlockedOffline(movementType, isOnline);
 
   const handleQuickRegister = async (e: FormEvent) => {
@@ -161,6 +161,8 @@ export function DashboardPage({
       }
     }
 
+    const originUnit = units.find((u) => u.id === matchedAsset.unidadeId) ?? null;
+    const destUnit = units.find((u) => u.id === destinoUnitId) ?? null;
     setSubmitting(true);
     try {
       await repos.movements.registerMovement(
@@ -176,7 +178,9 @@ export function DashboardPage({
         },
         matchedAsset,
         actor,
-        isOnline
+        isOnline,
+        originUnit,
+        destUnit
       );
       setSerialOrId('');
       setTargetValue('');
@@ -354,7 +358,7 @@ export function DashboardPage({
                   >
                     <option value="">Selecionar unidade</option>
                     {units
-                      .filter((u) => u.estado === 'Ativa')
+                      .filter((u) => u.estado === 'Ativa' && isUnitWithinScope(u, actor))
                       .map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.nome}

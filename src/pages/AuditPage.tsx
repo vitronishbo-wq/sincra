@@ -64,6 +64,8 @@ export function AuditPage({ actor, auditLogs, units }: AuditPageProps) {
             <option value="personnel">Responsáveis</option>
             <option value="units">Unidades</option>
             <option value="users">Utilizadores</option>
+            <option value="municipalities">Municípios (Catálogo)</option>
+            <option value="communes">Comunas (Catálogo)</option>
             <option value="system">Sistema</option>
           </select>
         </div>
