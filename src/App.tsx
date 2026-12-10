@@ -11,6 +11,10 @@ import {
   readSentinelLockState,
   setSentinelLockedFlag,
 } from './services/auth/sentinelPin';
+import {
+  notifySafeUpdateWindow,
+  setLiveUpdateSafetyProvider,
+} from './services/pwa/liveUpdater';
 import { AuditPage } from './pages/AuditPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { InventoryPage } from './pages/InventoryPage';
@@ -61,6 +65,20 @@ function OperationalWorkspace({
   useEffect(() => {
     setSentinelLocked(Boolean(readSentinelLockState(actor.uid)?.locked));
   }, [actor.uid]);
+
+  useEffect(() => {
+    setLiveUpdateSafetyProvider({
+      hasPendingWrites: () => data.pendingWritesCount > 0,
+      isIdleSurface: () => sentinelLocked,
+    });
+    if (sentinelLocked && data.pendingWritesCount === 0) {
+      notifySafeUpdateWindow();
+    }
+  }, [data.pendingWritesCount, sentinelLocked]);
+
+  useEffect(() => {
+    notifySafeUpdateWindow();
+  }, [activeRoute]);
 
   useEffect(() => {
     if (sentinelLocked) return;
@@ -364,6 +382,25 @@ function CentralWorkspace({
 
 function SincraRouter() {
   const auth = useSincraAuth();
+
+  useEffect(() => {
+    if (
+      auth.phase === 'unauthenticated' ||
+      auth.phase === 'blocked' ||
+      auth.phase === 'central_reauth_required'
+    ) {
+      setLiveUpdateSafetyProvider({
+        hasPendingWrites: () => false,
+        isIdleSurface: () => true,
+      });
+      notifySafeUpdateWindow();
+    } else if (auth.phase === 'central_authenticated') {
+      setLiveUpdateSafetyProvider({
+        hasPendingWrites: () => false,
+        isIdleSurface: () => false,
+      });
+    }
+  }, [auth.phase]);
 
   if (auth.phase === 'central_reauth_required') {
     return (

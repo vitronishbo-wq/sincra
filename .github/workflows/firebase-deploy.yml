@@ -59,3 +59,15 @@ jobs:
 
       - name: Publicar Hosting e Firestore (Rules + Indexes)
         run: npx -y firebase-tools deploy --only hosting,firestore --project sincra-52231 --non-interactive
+
+      - name: Sincronizar Deploy no Render (sincra.onrender.com)
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+            echo "Deploy no Render disparado com sucesso."
+          else
+            echo "RENDER_DEPLOY_HOOK_URL não configurado nos Secrets; passo ignorado."
+          fi
+

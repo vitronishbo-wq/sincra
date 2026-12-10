@@ -43,6 +43,10 @@ import {
   verifySentinelPin,
 } from '../services/auth/sentinelPin';
 import {
+  evaluateSafeSwapDecision,
+  shouldTriggerChunkRecovery,
+} from '../services/pwa/liveUpdater';
+import {
   ANGOLA_PROVINCES,
   type ActorContext,
   type AppUser,
@@ -1655,6 +1659,99 @@ describe('SINCRA — Modo Sentinela (PIN de Turno) e Resumo Anónimo Pré-Login'
     expect(JSON.stringify(summary)).not.toContain('SN-CONFIDENCIAL');
   });
 });
+
+describe('SINCRA — Actualização Silenciosa PWA (Janelas Seguras & Anti-Loop)', () => {
+  it('aplica actualização apenas em janelas seguras sem interromper escrita nem edição activa', () => {
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: false,
+        hasPendingWrites: false,
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: true,
+      })
+    ).toBe('WAIT_OFFLINE');
+
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: true,
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: true,
+      })
+    ).toBe('WAIT_PENDING_WRITES');
+
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: false,
+        isUserEditing: true,
+        hasOpenDialog: false,
+        withinBootGrace: false,
+      })
+    ).toBe('DEFER_ACTIVE_WORK');
+
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: false,
+      })
+    ).toBe('APPLY_NOW');
+
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: false,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: false,
+        resumedAfterIdle: true,
+      })
+    ).toBe('APPLY_NOW');
+  });
+
+  it('recupera de ChunkLoadError apenas online, sem pendentes e respeitando cooldown anti-loop', () => {
+    expect(
+      shouldTriggerChunkRecovery({
+        message: 'Failed to fetch dynamically imported module: /assets/index-old.js',
+        isOnline: true,
+        hasPendingWrites: false,
+        lastReloadAt: null,
+        now: 100_000,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldTriggerChunkRecovery({
+        message: 'Failed to fetch dynamically imported module: /assets/index-old.js',
+        isOnline: true,
+        hasPendingWrites: false,
+        lastReloadAt: 90_000,
+        now: 100_000,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldTriggerChunkRecovery({
+        message: 'Failed to fetch dynamically imported module: /assets/index-old.js',
+        isOnline: true,
+        hasPendingWrites: true,
+        lastReloadAt: null,
+        now: 100_000,
+      })
+    ).toBe(false);
+  });
+});
+
 
 
 
