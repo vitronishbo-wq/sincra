@@ -17,6 +17,7 @@ import type {
   Movement,
   ProvinceId,
   RepositoryScope,
+  SecurityPolicy,
   SnapshotCallbacks,
   SyncMetadata,
   Unit,
@@ -25,10 +26,16 @@ import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
 import {
   canRegisterMovement,
   canTransitionAssetStatus,
+  evaluateEffectiveCapabilities,
   resolveResultingAssetStatus,
 } from '../../../utils/permissions';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
+import {
+  enqueueContingencyEntry,
+  markContingencyRejected,
+  removeSyncedContingencyEntry,
+} from '../../offline/contingencyQueue';
 import {
   appendAuditToBatch,
   appendPiiRecordToBatch,
@@ -194,7 +201,8 @@ export const firestoreMovementRepository: IMovementRepository = {
     actor: ActorContext,
     isOnline: boolean,
     originUnit?: Unit | null,
-    destUnit?: Unit | null
+    destUnit?: Unit | null,
+    policies?: SecurityPolicy[]
   ): Promise<string> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
@@ -211,10 +219,31 @@ export const firestoreMovementRepository: IMovementRepository = {
       input.tipo,
       isOnline,
       resolvedOrigin ?? asset.unidadeId,
-      resolvedDest ?? destinoUnitId
+      resolvedDest ?? destinoUnitId,
+      policies
     );
     if (!perm.allowed) {
       throw new Error(perm.reason ?? 'Movimento não autorizado.');
+    }
+
+    const resolvedPolicies = policies ?? [];
+    const origCaps = evaluateEffectiveCapabilities(
+      actor,
+      resolvedOrigin ?? { unitId: asset.unidadeId, provinceId: asset.provinceId ?? null },
+      resolvedPolicies
+    );
+
+    if (input.tipo === 'Abate') {
+      if (origCaps.effectiveLevel < 4 || !origCaps.requireDualCheckAbate) {
+        throw new Error(
+          'Abate exige política explícita de Nível 4 com dupla verificação obrigatória no sector.'
+        );
+      }
+      if (input.docReferencia.trim().length < 4) {
+        throw new Error(
+          'Abate exige documento/guia formal de autorização (mínimo 4 caracteres) pela política do sector.'
+        );
+      }
     }
 
     const trans = canTransitionAssetStatus(asset.estado, input.tipo);
@@ -329,9 +358,64 @@ export const firestoreMovementRepository: IMovementRepository = {
         resumo: `${input.tipo} · ${asset.numeroSerie} -> ${resultingStatus}`,
       });
 
-      await batch.commit();
+      enqueueContingencyEntry({
+        id: movementId,
+        uid: actor.uid,
+        unidadeOrigem: asset.unidadeId,
+        timestamp: nowIso,
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: input.tipo,
+          bemId: asset.id,
+          bemNumeroSerie: asset.numeroSerie,
+          unidadeDestinoId: destinoUnitId,
+          responsavelRecebedorId: input.responsavelRecebedorId || null,
+          docReferencia: input.docReferencia.trim(),
+          observacoes: input.observacoes.trim(),
+          estadoBemResultante: resultingStatus,
+        },
+        status: isOnline ? 'PENDING_SYNC' : 'PRESERVED_UNSYNCED',
+        motivoRejeicao: null,
+      });
+
+      const commitPromise = batch.commit();
+
+      if (!isOnline) {
+        void commitPromise
+          .then(() => {
+            removeSyncedContingencyEntry(actor.uid, movementId);
+          })
+          .catch((offlineErr) => {
+            const msg = offlineErr instanceof Error ? offlineErr.message : String(offlineErr);
+            const isPerm =
+              msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions');
+            if (isPerm) {
+              markContingencyRejected(
+                actor.uid,
+                movementId,
+                'REJECTED_LOCKDOWN',
+                'Rejeitado pelo servidor após reconexão (Lockdown ou restrição de política).'
+              );
+            }
+          });
+        return movementId;
+      }
+
+      await commitPromise;
+      removeSyncedContingencyEntry(actor.uid, movementId);
       return movementId;
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+        markContingencyRejected(
+          actor.uid,
+          movementId,
+          origCaps.isLockdown ? 'REJECTED_LOCKDOWN' : 'REJECTED_POLICY',
+          origCaps.isLockdown
+            ? `Bloqueado por Lockdown: ${origCaps.lockdownReason}`
+            : 'Operação rejeitada pelas regras de segurança ou política do sector.'
+        );
+      }
       handleFirestoreError(error, OperationType.WRITE, `movements/${movementId}`, services.auth);
     }
   },

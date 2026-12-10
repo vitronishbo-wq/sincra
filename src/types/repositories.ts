@@ -1,4 +1,8 @@
 import type {
+  SessionIsolationOptions,
+  SessionIsolationResult,
+} from '../services/firebase/sessionIsolation';
+import type {
   ActorContext,
   AppUser,
   Asset,
@@ -28,8 +32,15 @@ import type {
   UpdateCommuneInput,
   UpdateMunicipalityInput,
 } from './geography';
-import type { RoleCode, ScopeMode, ScopeType } from './jurisdiction';
 import type { ProvinceId } from './geography';
+import type { RoleCode, ScopeMode, ScopeType } from './jurisdiction';
+import type {
+  CreateIncidentInput,
+  SecurityIncident,
+  SecurityPolicy,
+  UpdateIncidentInput,
+  UpsertSecurityPolicyInput,
+} from './securityPolicy';
 
 export type Unsubscribe = () => void;
 
@@ -70,6 +81,17 @@ export interface ITerritorialCatalogRepository {
   seedOfficialCatalog(actor: ActorContext): Promise<{ municipalities: number; communes: number }>;
 }
 
+export interface ISecurityPolicyRepository {
+  subscribeAll(cb: SnapshotCallbacks<SecurityPolicy>): Unsubscribe;
+  upsertPolicy(input: UpsertSecurityPolicyInput, actor: ActorContext): Promise<string>;
+}
+
+export interface IIncidentRepository {
+  subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<SecurityIncident>): Unsubscribe;
+  create(input: CreateIncidentInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
+  update(input: UpdateIncidentInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
+}
+
 export interface IPiiRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<PiiRecord>): Unsubscribe;
 }
@@ -81,7 +103,7 @@ export interface IPersonnelRepository {
 }
 
 export interface IUserRepository {
-  getByUid(uid: string): Promise<AppUser | null>;
+  getByUid(uid: string, options?: { fromServer?: boolean }): Promise<AppUser | null>;
   subscribeScoped(scope: RepositoryScope, cb: SnapshotCallbacks<AppUser>): Unsubscribe;
   provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string>;
   updateUser(input: UpdateUserInput, actor: ActorContext): Promise<void>;
@@ -102,7 +124,8 @@ export interface IMovementRepository {
     actor: ActorContext,
     isOnline: boolean,
     originUnit?: Unit | null,
-    destUnit?: Unit | null
+    destUnit?: Unit | null,
+    policies?: SecurityPolicy[]
   ): Promise<string>;
 }
 
@@ -119,7 +142,9 @@ export interface IAuthService {
     password: string
   ): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
   signOut(): Promise<void>;
+  isolateAndResetSession(options?: SessionIsolationOptions): Promise<SessionIsolationResult>;
   sendVerificationEmail(): Promise<void>;
+  sendPasswordReset(email: string): Promise<void>;
   reloadCurrentUser(): Promise<{ uid: string; email: string | null; emailVerified: boolean } | null>;
   registerBootstrapAccount(
     email: string,
@@ -132,6 +157,8 @@ export interface SincraRepositories {
   bootstrap: IBootstrapRepository;
   units: IUnitRepository;
   catalog: ITerritorialCatalogRepository;
+  policies: ISecurityPolicyRepository;
+  incidents: IIncidentRepository;
   pii: IPiiRepository;
   personnel: IPersonnelRepository;
   users: IUserRepository;

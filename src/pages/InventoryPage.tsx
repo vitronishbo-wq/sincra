@@ -8,6 +8,7 @@ import {
   type Asset,
   type AssetStatus,
   type Personnel,
+  type SectorCapabilities,
   type Unit,
 } from '../types';
 import { buildInventoryCsv, downloadCsvFile } from '../utils/csv';
@@ -19,6 +20,7 @@ interface InventoryPageProps {
   assets: Asset[];
   units: Unit[];
   personnel: Personnel[];
+  capabilities: SectorCapabilities;
   onError: (err: unknown) => void;
 }
 
@@ -27,10 +29,12 @@ export function InventoryPage({
   assets,
   units,
   personnel,
+  capabilities,
   onError,
 }: InventoryPageProps) {
   const repos = getRepositories();
-  const canWrite = canWriteInventory(actor.role);
+  const canCreate = canWriteInventory(actor.role) && capabilities.canCreateAssets;
+  const canEdit = canWriteInventory(actor.role) && capabilities.canEditAssets;
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
 
   const [search, setSearch] = useState('');
@@ -67,6 +71,7 @@ export function InventoryPage({
   }, [assets, search, statusFilter, unitFilter]);
 
   const openCreate = () => {
+    if (!canCreate) return;
     setEditing(null);
     setNumeroSerie('');
     setCategoria('');
@@ -81,6 +86,7 @@ export function InventoryPage({
   };
 
   const openEdit = (asset: Asset) => {
+    if (!canEdit) return;
     setEditing(asset);
     setNumeroSerie(asset.numeroSerie);
     setCategoria(asset.categoria);
@@ -96,9 +102,11 @@ export function InventoryPage({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!canWrite) return;
+    if (editing ? !canEdit : !canCreate) return;
 
-    const chosenPerson = personnel.find((p) => p.id === responsavelId);
+    const chosenPerson = capabilities.canViewPii
+      ? personnel.find((p) => p.id === responsavelId)
+      : undefined;
     const effectiveUnitId = actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId;
     const selectedUnit = units.find((u) => u.id === effectiveUnitId) ?? null;
     setSubmitting(true);
@@ -110,7 +118,7 @@ export function InventoryPage({
         modelo,
         dataAquisicao,
         unidadeId: effectiveUnitId,
-        responsavelAtualId: responsavelId || null,
+        responsavelAtualId: chosenPerson ? chosenPerson.id : null,
         responsavelAtualNome: chosenPerson ? chosenPerson.nomeCompleto : 'Arrecadação',
         estado,
         observacoes,
@@ -130,7 +138,8 @@ export function InventoryPage({
   };
 
   const handleExport = () => {
-    const csv = buildInventoryCsv(filtered, units, actor.role);
+    if (!capabilities.canExportCsv) return;
+    const csv = buildInventoryCsv(filtered, units, actor.role, capabilities.canViewPii);
     downloadCsvFile(`sincra_inventario_${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
@@ -184,15 +193,17 @@ export function InventoryPage({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50 whitespace-nowrap"
-          >
-            Exportar CSV
-          </button>
+          {capabilities.canExportCsv && (
+            <button
+              type="button"
+              onClick={handleExport}
+              className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50 whitespace-nowrap"
+            >
+              Exportar CSV
+            </button>
+          )}
 
-          {canWrite && (
+          {canCreate && (
             <button
               type="button"
               onClick={openCreate}
@@ -217,13 +228,13 @@ export function InventoryPage({
               <th className="py-3 px-4 whitespace-nowrap">Responsável</th>
               <th className="py-3 px-4 whitespace-nowrap">Estado</th>
               <th className="py-3 px-4 whitespace-nowrap">Sincronização</th>
-              {canWrite && <th className="py-3 px-4 whitespace-nowrap text-right">Ação</th>}
+              {canEdit && <th className="py-3 px-4 whitespace-nowrap text-right">Ação</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm text-[#1E293B]">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={canWrite ? 8 : 7} className="py-8 text-center text-slate-500">
+                <td colSpan={canEdit ? 8 : 7} className="py-8 text-center text-slate-500">
                   Sem bens encontrados.
                 </td>
               </tr>
@@ -241,13 +252,13 @@ export function InventoryPage({
                     {unitMap.get(a.unidadeId) ?? a.unidadeId}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap">
-                    {maskPersonName(a.responsavelAtualNome, actor.role)}
+                    {maskPersonName(a.responsavelAtualNome, actor.role, capabilities.canViewPii)}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{a.estado}</td>
                   <td className="py-3 px-4 whitespace-nowrap">
                     <SyncBadge status={a.syncMeta.syncStatus} />
                   </td>
-                  {canWrite && (
+                  {canEdit && (
                     <td className="py-3 px-4 whitespace-nowrap text-right">
                       {a.estado !== 'Abatido' && (
                         <button
@@ -268,7 +279,7 @@ export function InventoryPage({
       </div>
 
       {/* Botão flutuante ergonómico na zona do polegar em mobile */}
-      {canWrite && (
+      {canCreate && (
         <div className="md:hidden fixed bottom-[76px] inset-x-3 z-30">
           <button
             type="button"
@@ -381,17 +392,19 @@ export function InventoryPage({
                   </label>
                   <select
                     value={responsavelId}
+                    disabled={!capabilities.canViewPii}
                     onChange={(e) => setResponsavelId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
                   >
                     <option value="">Arrecadação</option>
-                    {personnel
-                      .filter((p) => p.estado === 'Ativo')
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.nomeCompleto}
-                        </option>
-                      ))}
+                    {capabilities.canViewPii &&
+                      personnel
+                        .filter((p) => p.estado === 'Ativo')
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nomeCompleto}
+                          </option>
+                        ))}
                   </select>
                 </div>
                 <div>

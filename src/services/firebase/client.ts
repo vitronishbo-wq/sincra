@@ -4,28 +4,50 @@ import {
   getAuth,
   inMemoryPersistence,
   setPersistence,
+  signOut,
   type Auth,
 } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   connectFirestoreEmulator,
   doc,
   getDocFromServer,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
+  waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
 import { getFirebaseEnvConfig, isFirebaseConfigured } from './config';
+import {
+  clearSincraBrowserStorageCaches,
+  executeSessionIsolationPipeline,
+  type SessionIsolationOptions,
+  type SessionIsolationResult,
+} from './sessionIsolation';
+import {
+  markIsolationCompleted,
+  markIsolationStarted,
+} from './tabCoordination';
 
 let primaryApp: FirebaseApp | null = null;
 let primaryAuth: Auth | null = null;
 let primaryDb: Firestore | null = null;
 let emulatorsConnected = false;
+const sessionResetListeners = new Set<() => void>();
 
 export interface FirebaseServices {
   app: FirebaseApp;
   auth: Auth;
   db: Firestore;
+}
+
+export function onFirebaseSessionReset(listener: () => void): () => void {
+  sessionResetListeners.add(listener);
+  return () => {
+    sessionResetListeners.delete(listener);
+  };
 }
 
 export function getFirebaseServices(): FirebaseServices | null {
@@ -71,6 +93,60 @@ export function getFirebaseServices(): FirebaseServices | null {
     auth: primaryAuth!,
     db: primaryDb!,
   };
+}
+
+export async function resetFirebaseSessionAndCache(
+  options?: SessionIsolationOptions
+): Promise<SessionIsolationResult> {
+  const activeApp = primaryApp;
+  const activeAuth = primaryAuth;
+  const activeDb = primaryDb;
+
+  if (!activeApp || !activeAuth || !activeDb) {
+    clearSincraBrowserStorageCaches();
+    return {
+      flushedPendingWrites: false,
+      clearedLocalPersistence: !options?.hasPendingWrites,
+      abortedReason: options?.hasPendingWrites ? 'OFFLINE_PENDING_WRITES' : null,
+    };
+  }
+
+  const activeUid = activeAuth.currentUser?.uid ?? null;
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  if (!options?.abortBeforeSignOutOnSyncFailure) {
+    markIsolationStarted(activeUid);
+  }
+
+  const result = await executeSessionIsolationPipeline(
+    {
+      isOnline,
+      waitForPendingWrites: () => waitForPendingWrites(activeDb),
+      signOutAuth: () => signOut(activeAuth),
+      terminateFirestore: () => terminate(activeDb),
+      clearFirestorePersistence: () => clearIndexedDbPersistence(activeDb),
+      deleteFirebaseApp: () => deleteApp(activeApp),
+      clearResidualBrowserCaches: clearSincraBrowserStorageCaches,
+    },
+    options
+  );
+
+  if (result.abortedBeforeSignOut) {
+    return result;
+  }
+
+  markIsolationCompleted(result.clearedLocalPersistence, activeUid, result.abortedReason);
+
+  primaryApp = null;
+  primaryAuth = null;
+  primaryDb = null;
+  emulatorsConnected = false;
+
+  // Re-inicializa uma instância limpa e re-vincula listeners de autenticação
+  getFirebaseServices();
+  sessionResetListeners.forEach((fn) => fn());
+
+  return result;
 }
 
 export async function testFirestoreConnection(): Promise<'connected' | 'offline' | 'unconfigured'> {

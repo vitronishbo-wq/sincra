@@ -905,6 +905,30 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       })
     );
 
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3-valid-mov',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
     const validMovBatch = writeBatch(provDb);
     validMovBatch.update(doc(provDb, 'inventory', 'asset-a1'), {
       unidadeId: 'unit-a',
@@ -958,4 +982,1122 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       })
     );
   });
+
+  it('Ponto 6a: restringe escrita em /security_policies a ADMIN_NACIONAL com registo atómico em audit_logs', async () => {
+    const nacDb = testEnv.authenticatedContext('admin-nac', { email_verified: true }).firestore();
+    const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
+    const opDb = testEnv.authenticatedContext('op-a1', { email_verified: true }).firestore();
+
+    // Admin provincial e operador nunca podem criar/alterar políticas
+    await assertFails(
+      setDoc(doc(provDb, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-prov-luanda',
+        updatedByNome: 'Admin Provincial',
+        lastAuditLogId: 'log-fake',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // ADMIN_NACIONAL sem audit_log atómico falha
+    await assertFails(
+      setDoc(doc(nacDb, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-inexistente',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // ADMIN_NACIONAL com batch atómico em audit_logs sucede e utilizadores operacionais lêem a política
+    const batch = writeBatch(nacDb);
+    batch.set(doc(nacDb, 'audit_logs', 'log-pol-1'), {
+      acao: 'POLICY_UPDATE',
+      entidade: 'security_policies',
+      entidadeId: 'prov_luanda',
+      unidadeId: 'unit-nac',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac'],
+      actorUid: 'admin-nac',
+      actorNome: 'Admin Nacional',
+      actorRole: 'ADMIN_NACIONAL',
+      piiProtected: true,
+      resumo: 'Política provincial Luanda -> Nível 3',
+      dataHora: '2025-02-12T10:00:00Z',
+      createdAt: serverTimestamp(),
+    });
+    batch.set(doc(nacDb, 'security_policies', 'prov_luanda'), {
+      targetType: 'PROVINCE',
+      targetId: 'luanda',
+      targetName: 'Luanda',
+      provinceId: 'luanda',
+      level: 3,
+      lockdown: false,
+      lockdownReason: '',
+      allowOfflineMovements: false,
+      allowCrossUnitTransfers: true,
+      allowCsvExport: true,
+      allowPiiView: true,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'ADMIN_MUNICIPAL',
+      updatedByUid: 'admin-nac',
+      updatedByNome: 'Admin Nacional',
+      lastAuditLogId: 'log-pol-1',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(batch.commit());
+
+    await assertSucceeds(getDoc(doc(opDb, 'security_policies', 'prov_luanda')));
+    await assertFails(deleteDoc(doc(nacDb, 'security_policies', 'prov_luanda')));
+  });
+
+  it('Ponto 6b: Lockdown congela escritas operacionais mas permite reportar /incidents não-destrutivos e desbloqueio pelo ADMIN_NACIONAL', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        targetType: 'UNIT',
+        targetId: 'unit-a1',
+        targetName: '1ª Esquadra Ingombota',
+        provinceId: 'luanda',
+        level: 1,
+        lockdown: true,
+        lockdownReason: 'Auditoria forense e contenção imediata',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: false,
+        allowPiiView: false,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'OPERADOR',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-lock-seed',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const opDb = testEnv.authenticatedContext('op-a1', { email_verified: true }).firestore();
+    const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
+    const nacDb = testEnv.authenticatedContext('admin-nac', { email_verified: true }).firestore();
+
+    // Em Lockdown, até Devolução e criação de inventário/unidades/utilizadores são bloqueadas para operacionais
+    await assertFails(
+      setDoc(doc(opDb, 'inventory', 'asset-lock-1'), {
+        numeroSerie: 'SN-LOCK',
+        categoria: 'Informática',
+        marca: 'HP',
+        modelo: 'ProBook',
+        dataAquisicao: '2025-02-12',
+        unidadeId: 'unit-a1',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      setDoc(doc(provDb, 'users', 'op-in-lockdown'), {
+        uid: 'op-in-lockdown',
+        nome: 'Operador Bloqueado',
+        email: 'oplock@sincra.ao',
+        role: 'OPERADOR',
+        unidadeId: 'unit-a1',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit-a1',
+        provinceIds: ['luanda'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        estado: 'Ativo',
+        status: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const lockedMovBatch = writeBatch(opDb);
+    lockedMovBatch.update(doc(opDb, 'inventory', 'asset-a1'), {
+      estado: 'Em Manutenção',
+      updatedAt: serverTimestamp(),
+    });
+    lockedMovBatch.set(doc(opDb, 'movements', 'mov-lock-fail'), {
+      tipo: 'Manutenção',
+      dataHora: '2025-02-12T10:00:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Arrecadação',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'op-a1',
+      registadoPorNome: 'Operador A1',
+      piiProtected: true,
+      docReferencia: 'MAN-01',
+      observacoes: '',
+      estadoBemResultante: 'Em Manutenção',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(lockedMovBatch.commit());
+
+    // Operador no âmbito pode reportar ocorrência (estado ABERTO e triggeredLockdown == false) mesmo em Lockdown
+    await assertFails(
+      setDoc(doc(opDb, 'incidents', 'inc-fake-lock'), {
+        titulo: 'Tentativa triggeredLockdown',
+        descricao: 'Operador não pode declarar triggeredLockdown=true',
+        categoria: 'EXTRAVIO',
+        severidade: 'ALTA',
+        estado: 'ABERTO',
+        unidadeId: 'unit-a1',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        assetId: 'asset-a1',
+        triggeredLockdown: true,
+        reportedByUid: 'op-a1',
+        reportedByNome: 'Operador A1',
+        resolvedByUid: null,
+        resolvedByNome: null,
+        resolucaoNotas: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const incBatch = writeBatch(opDb);
+    incBatch.set(doc(opDb, 'incidents', 'inc-ok-1'), {
+      titulo: 'Ocorrência durante contenção',
+      descricao: 'Comunicação de divergência física no paiol',
+      categoria: 'DIVERGENCIA_INVENTARIO',
+      severidade: 'ALTA',
+      estado: 'ABERTO',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      assetId: 'asset-a1',
+      triggeredLockdown: false,
+      reportedByUid: 'op-a1',
+      reportedByNome: 'Operador A1',
+      resolvedByUid: null,
+      resolvedByNome: null,
+      resolucaoNotas: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    incBatch.set(doc(opDb, 'audit_logs', 'log-inc-1'), {
+      acao: 'INCIDENT_CREATE',
+      entidade: 'incidents',
+      entidadeId: 'inc-ok-1',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      actorUid: 'op-a1',
+      actorNome: 'Operador A1',
+      actorRole: 'OPERADOR',
+      piiProtected: true,
+      resumo: 'Ocorrência comunicada em Lockdown',
+      dataHora: '2025-02-12T10:05:00Z',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(incBatch.commit());
+
+    // Apenas ADMIN_NACIONAL pode actualizar/resolver incidente ou levantar lockdown
+    await assertFails(
+      updateDoc(doc(provDb, 'incidents', 'inc-ok-1'), {
+        estado: 'RESOLVIDO',
+        resolvedByUid: 'admin-prov-luanda',
+        resolvedByNome: 'Admin Provincial',
+        resolucaoNotas: 'Tentativa provincial',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      updateDoc(doc(nacDb, 'incidents', 'inc-ok-1'), {
+        estado: 'RESOLVIDO',
+        resolvedByUid: 'admin-nac',
+        resolvedByNome: 'Admin Nacional',
+        resolucaoNotas: 'Verificado pelo Comando Central',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const unlockBatch = writeBatch(nacDb);
+    unlockBatch.set(doc(nacDb, 'audit_logs', 'log-unlock-1'), {
+      acao: 'SECTOR_UNLOCK',
+      entidade: 'security_policies',
+      entidadeId: 'unit_unit-a1',
+      unidadeId: 'unit-nac',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac'],
+      actorUid: 'admin-nac',
+      actorNome: 'Admin Nacional',
+      actorRole: 'ADMIN_NACIONAL',
+      piiProtected: true,
+      resumo: 'Desbloqueio de emergência',
+      dataHora: '2025-02-12T11:00:00Z',
+      createdAt: serverTimestamp(),
+    });
+    unlockBatch.update(doc(nacDb, 'security_policies', 'unit_unit-a1'), {
+      level: 2,
+      lockdown: false,
+      lockdownReason: '',
+      updatedByUid: 'admin-nac',
+      updatedByNome: 'Admin Nacional',
+      lastAuditLogId: 'log-unlock-1',
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(unlockBatch.commit());
+  });
+
+  it('Ponto 6c: aplica restrições de Nível 1 (Contenção), Nível 2/3 (Transferência) e Nível 4 (Abate c/ dupla verificação)', async () => {
+    const opDb = testEnv.authenticatedContext('op-a1', { email_verified: true }).firestore();
+    const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
+
+    // Configurar unit-a1 em Nível 1 (Contenção)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        targetType: 'UNIT',
+        targetId: 'unit-a1',
+        targetName: '1ª Esquadra Ingombota',
+        provinceId: 'luanda',
+        level: 1,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: false,
+        allowPiiView: false,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'OPERADOR',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-l1',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    // Nível 1 bloqueia criação de novos bens e bloqueia Atribuição
+    await assertFails(
+      setDoc(doc(opDb, 'inventory', 'asset-l1-fail'), {
+        numeroSerie: 'SN-L1',
+        categoria: 'Informática',
+        marca: 'Dell',
+        modelo: 'Latitude',
+        dataAquisicao: '2025-02-12',
+        unidadeId: 'unit-a1',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const atribFailBatch = writeBatch(opDb);
+    atribFailBatch.update(doc(opDb, 'inventory', 'asset-a1'), {
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    atribFailBatch.set(doc(opDb, 'movements', 'mov-l1-atrib'), {
+      tipo: 'Atribuição',
+      dataHora: '2025-02-12T10:00:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Agente A',
+      responsavelRecebedorCargo: 'Agente',
+      registadoPorUid: 'op-a1',
+      registadoPorNome: 'Operador A1',
+      piiProtected: true,
+      docReferencia: 'GUIA-01',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(atribFailBatch.commit());
+
+    // Nível 1 permite Manutenção / Devolução dentro da unidade
+    const maintOkBatch = writeBatch(opDb);
+    maintOkBatch.update(doc(opDb, 'inventory', 'asset-a1'), {
+      estado: 'Em Manutenção',
+      observacoes: 'Enviado a manutenção em Nível 1',
+      updatedAt: serverTimestamp(),
+    });
+    maintOkBatch.set(doc(opDb, 'movements', 'mov-l1-maint'), {
+      tipo: 'Manutenção',
+      dataHora: '2025-02-12T10:10:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Oficina',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'op-a1',
+      registadoPorNome: 'Operador A1',
+      piiProtected: true,
+      docReferencia: 'MAN-L1',
+      observacoes: '',
+      estadoBemResultante: 'Em Manutenção',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(maintOkBatch.commit());
+
+    // Subir para Nível 2 sem transferências nem Abate
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        level: 2,
+        allowCrossUnitTransfers: false,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const transferFailBatch = writeBatch(provDb);
+    transferFailBatch.update(doc(provDb, 'inventory', 'asset-a1'), {
+      unidadeId: 'unit-a',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    transferFailBatch.set(doc(provDb, 'movements', 'mov-l2-transf-fail'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-12T10:20:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a',
+      unitScopeIds: ['unit-a1', 'unit-a'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Arrecadação',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Admin Provincial',
+      piiProtected: true,
+      docReferencia: 'GUIA-L2',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(transferFailBatch.commit());
+
+    const abateL2FailBatch = writeBatch(provDb);
+    abateL2FailBatch.update(doc(provDb, 'inventory', 'asset-a1'), {
+      estado: 'Abatido',
+      updatedAt: serverTimestamp(),
+    });
+    abateL2FailBatch.set(doc(provDb, 'movements', 'mov-l2-abate-fail'), {
+      tipo: 'Abate',
+      dataHora: '2025-02-12T10:25:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Comissão Abate',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Admin Provincial',
+      piiProtected: true,
+      docReferencia: 'DESPACHO-2025',
+      observacoes: '',
+      estadoBemResultante: 'Abatido',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(abateL2FailBatch.commit());
+
+    // Subir para Nível 4 com allowCrossUnitTransfers=true e requireDualCheckAbate=true
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        level: 4,
+        allowCrossUnitTransfers: true,
+        requireDualCheckAbate: true,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    // Abate sem despacho (docReferencia < 4 caracteres) deve falhar em Nível 4
+    const abateShortDocBatch = writeBatch(provDb);
+    abateShortDocBatch.update(doc(provDb, 'inventory', 'asset-a1'), {
+      estado: 'Abatido',
+      updatedAt: serverTimestamp(),
+    });
+    abateShortDocBatch.set(doc(provDb, 'movements', 'mov-l4-abate-short'), {
+      tipo: 'Abate',
+      dataHora: '2025-02-12T10:30:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Comissão',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Admin Provincial',
+      piiProtected: true,
+      docReferencia: 'AB',
+      observacoes: '',
+      estadoBemResultante: 'Abatido',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(abateShortDocBatch.commit());
+
+    // Abate com despacho válido >= 4 caracteres sucede em Nível 4
+    const abateOkBatch = writeBatch(provDb);
+    abateOkBatch.update(doc(provDb, 'inventory', 'asset-a1'), {
+      estado: 'Abatido',
+      updatedAt: serverTimestamp(),
+    });
+    abateOkBatch.set(doc(provDb, 'movements', 'mov-l4-abate-ok'), {
+      tipo: 'Abate',
+      dataHora: '2025-02-12T10:35:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Comissão Abate',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Admin Provincial',
+      piiProtected: true,
+      docReferencia: 'DESPACHO-04/2025',
+      observacoes: 'Abate autorizado em Nível 4',
+      estadoBemResultante: 'Abatido',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(abateOkBatch.commit());
+
+    // Transferência entre unidades com allowCrossUnitTransfers=true sucede quando origem E destino >= Nível 2 com transferências activas
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3-ok',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const transferOkBatch = writeBatch(provDb);
+    transferOkBatch.update(doc(provDb, 'inventory', 'asset-a'), {
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    transferOkBatch.set(doc(provDb, 'movements', 'mov-l4-transf-ok'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-12T10:40:00Z',
+      bemId: 'asset-a',
+      bemNumeroSerie: 'SN-A00',
+      unidadeOrigemId: 'unit-a',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a', 'unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Arrecadação A1',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Admin Provincial',
+      piiProtected: true,
+      docReferencia: 'GUIA-OK-L4',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(transferOkBatch.commit());
+  });
+
+  it('Auditoria 3: Lockdown vs Fila Offline (movimento preparado em Nível 2 é rejeitado após Lockdown sem corromper histórico)', async () => {
+    const opDb = testEnv.authenticatedContext('op-a1', { email_verified: true }).firestore();
+    const nacDb = testEnv.authenticatedContext('admin-nac', { email_verified: true }).firestore();
+
+    // 1. Sector inicia em Nível 2 com offline autorizado
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        targetType: 'UNIT',
+        targetId: 'unit-a1',
+        targetName: '1ª Esquadra Ingombota',
+        provinceId: 'luanda',
+        level: 2,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: true,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: false,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'OPERADOR',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-init-l2',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    // 2. Administração Central activa Lockdown no servidor antes da reconexão do operador
+    const lockBatch = writeBatch(nacDb);
+    lockBatch.set(doc(nacDb, 'audit_logs', 'log-lock-emg'), {
+      acao: 'SECTOR_LOCKDOWN',
+      entidade: 'security_policies',
+      entidadeId: 'unit_unit-a1',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      actorUid: 'admin-nac',
+      actorNome: 'Atribuído (Ref. Protegida)',
+      actorRole: 'ADMIN_NACIONAL',
+      piiProtected: true,
+      resumo: 'Lockdown activado durante operação offline',
+      dataHora: '2025-02-15T10:00:00Z',
+      createdAt: serverTimestamp(),
+    });
+    lockBatch.update(doc(nacDb, 'security_policies', 'unit_unit-a1'), {
+      level: 1,
+      lockdown: true,
+      lockdownReason: 'Auditoria de emergência em curso',
+      allowOfflineMovements: false,
+      allowCrossUnitTransfers: false,
+      allowCsvExport: false,
+      allowPiiView: false,
+      updatedByUid: 'admin-nac',
+      updatedByNome: 'Admin Nacional',
+      lastAuditLogId: 'log-lock-emg',
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(lockBatch.commit());
+
+    // 3. Operador reconecta e SDK tenta sincronizar batch de Atribuição preparado em fila offline -> REJEITADO
+    const queuedOfflineBatch = writeBatch(opDb);
+    queuedOfflineBatch.update(doc(opDb, 'inventory', 'asset-a1'), {
+      responsavelAtualId: null,
+      responsavelAtualNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      estado: 'Atribuído',
+      observacoes: 'Registo offline antes do lockdown',
+      updatedAt: serverTimestamp(),
+    });
+    queuedOfflineBatch.set(doc(opDb, 'movements', 'mov-offline-replayed'), {
+      tipo: 'Atribuição',
+      dataHora: '2025-02-15T09:50:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
+      responsavelRecebedorCargo: 'Cargo Protegido',
+      registadoPorUid: 'op-a1',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'GUIA-OFF-1',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    queuedOfflineBatch.set(doc(opDb, 'audit_logs', 'log-offline-replayed'), {
+      acao: 'MOVEMENT_REGISTER',
+      entidade: 'movements',
+      entidadeId: 'mov-offline-replayed',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      actorUid: 'op-a1',
+      actorNome: 'Atribuído (Ref. Protegida)',
+      actorRole: 'OPERADOR',
+      piiProtected: true,
+      resumo: 'Atribuição offline',
+      dataHora: '2025-02-15T09:50:00Z',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(queuedOfflineBatch.commit());
+
+    // 4. Confirma que o servidor preservou estado íntegro sem movimento nem alteração do bem
+    const assetSnap = await getDoc(doc(nacDb, 'inventory', 'asset-a1'));
+    if (assetSnap.data()?.estado !== 'Em Arrecadação') {
+      throw new Error('Inventário corrompido após tentativa de sync em Lockdown.');
+    }
+    const ghostMovSnap = await getDoc(doc(nacDb, 'movements', 'mov-offline-replayed'));
+    if (ghostMovSnap.exists()) {
+      throw new Error('Movimento rejeitado não deveria existir no servidor.');
+    }
+  });
+
+  it('Auditoria 4: valida precedência Unidade > Província, transferências assimétricas, política corrompida vs ausente e anti-elevação SDK', async () => {
+    const opDb = testEnv.authenticatedContext('op-a1', { email_verified: true }).firestore();
+    const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
+    const audNacDb = testEnv.authenticatedContext('auditor-nac', { email_verified: true }).firestore();
+    const unverifiedOpDb = testEnv.authenticatedContext('op-a1', { email_verified: false }).firestore();
+
+    // 4a. Email não verificado falha sempre
+    await assertFails(getDoc(doc(unverifiedOpDb, 'inventory', 'asset-a1')));
+
+    // 4b. Província Nível 3 + Unidade Nível 1 -> Unidade sobrepõe Província (bloqueia Atribuição)
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        targetType: 'UNIT',
+        targetId: 'unit-a1',
+        targetName: '1ª Esquadra',
+        provinceId: 'luanda',
+        level: 1,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: false,
+        allowPiiView: false,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'OPERADOR',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-u1',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    // Transferência de unit-a (herda Província Nível 3) para unit-a1 (Unidade Nível 1) -> BLOQUEADA no destino
+    const asymTransferBatch = writeBatch(provDb);
+    asymTransferBatch.update(doc(provDb, 'inventory', 'asset-a'), {
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    asymTransferBatch.set(doc(provDb, 'movements', 'mov-asym-fail'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-15T11:00:00Z',
+      bemId: 'asset-a',
+      bemNumeroSerie: 'SN-A00',
+      unidadeOrigemId: 'unit-a',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a', 'unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'GUIA-ASYM',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(asymTransferBatch.commit());
+
+    // 4c. Lockdown na Província bloqueia Unidade mesmo que unit_unit-a1 tenha lockdown=false e level=4
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        level: 4,
+        lockdown: false,
+        allowCrossUnitTransfers: true,
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        level: 1,
+        lockdown: true,
+        lockdownReason: 'Lockdown Provincial',
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const provLockBatch = writeBatch(opDb);
+    provLockBatch.update(doc(opDb, 'inventory', 'asset-a1'), {
+      estado: 'Em Manutenção',
+      updatedAt: serverTimestamp(),
+    });
+    provLockBatch.set(doc(opDb, 'movements', 'mov-prov-lock-fail'), {
+      tipo: 'Manutenção',
+      dataHora: '2025-02-15T11:10:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Oficina',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'op-a1',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'MAN-PLOCK',
+      observacoes: '',
+      estadoBemResultante: 'Em Manutenção',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(provLockBatch.commit());
+
+    // 4d. Nível 4 nunca eleva privilégios de OPERADOR nem de AUDITOR via SDK directo
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        level: 4,
+        lockdown: false,
+        lockdownReason: '',
+        allowCrossUnitTransfers: true,
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    // OPERADOR continua bloqueado de criar unidades e ler PII de Auditor continua bloqueado
+    await assertFails(getDoc(doc(audNacDb, 'pii_records', 'pii_inventory_asset-a1')));
+    await assertFails(
+      setDoc(doc(opDb, 'units', 'unit-op-esc'), {
+        nome: 'Unidade Ilegal Operador',
+        codigo: 'OP-99',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'ESQUADRA',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a1',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 4e. Política existente corrompida/inválida (ex.: level: 'INVALIDO') falha fechado para escritas
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await updateDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        level: 'INVALIDO',
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await assertFails(
+      setDoc(doc(opDb, 'inventory', 'asset-corrupt-pol'), {
+        numeroSerie: 'SN-CORR',
+        categoria: 'Informática',
+        marca: 'HP',
+        modelo: 'ProBook',
+        dataAquisicao: '2025-02-15',
+        unidadeId: 'unit-a1',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // 4f. Política ausente (nem unit_ nem prov_ existem): comportamento FAIL-CLOSED nas regras (bloqueia Abate e Transferência)
+    const nacDb = testEnv.authenticatedContext('admin-nac', { email_verified: true }).firestore();
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await deleteDoc(doc(db, 'security_policies', 'unit_unit-a1'));
+      await deleteDoc(doc(db, 'security_policies', 'prov_luanda'));
+    });
+
+    // Abate com política ausente bloqueado mesmo para ADMIN_NACIONAL
+    const absentPolicyAbateBatch = writeBatch(nacDb);
+    absentPolicyAbateBatch.update(doc(nacDb, 'inventory', 'asset-a1'), {
+      estado: 'Abatido',
+      updatedAt: serverTimestamp(),
+    });
+    absentPolicyAbateBatch.set(doc(nacDb, 'movements', 'mov-absent-pol-abate'), {
+      tipo: 'Abate',
+      dataHora: '2025-02-15T12:00:00Z',
+      bemId: 'asset-a1',
+      bemNumeroSerie: 'SN-001',
+      unidadeOrigemId: 'unit-a1',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Comissão de Abate',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-nac',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'DESPACHO-01/2026',
+      observacoes: 'Registo sem política sectorial',
+      estadoBemResultante: 'Abatido',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(absentPolicyAbateBatch.commit());
+
+    // Transferência com política ausente bloqueada
+    const absentPolicyTransferBatch = writeBatch(provDb);
+    absentPolicyTransferBatch.update(doc(provDb, 'inventory', 'asset-a'), {
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    absentPolicyTransferBatch.set(doc(provDb, 'movements', 'mov-absent-pol-transf'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-15T12:05:00Z',
+      bemId: 'asset-a',
+      bemNumeroSerie: 'SN-A00',
+      unidadeOrigemId: 'unit-a',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a', 'unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'GUIA-ABSENT',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(absentPolicyTransferBatch.commit());
+
+    // 4g. Política Nível 4 com requireDualCheckAbate=false rejeitada na escrita por ADMIN_NACIONAL e bloqueada em Abate
+    const badLevel4Batch = writeBatch(nacDb);
+    badLevel4Batch.set(doc(nacDb, 'audit_logs', 'log-bad-l4'), {
+      acao: 'SECURITY_POLICY_CHANGE',
+      entidade: 'security_policies',
+      entidadeId: 'unit_unit-a1',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      actorUid: 'admin-nac',
+      actorNome: 'Atribuído (Ref. Protegida)',
+      actorRole: 'ADMIN_NACIONAL',
+      piiProtected: true,
+      resumo: 'Tentativa Nível 4 sem dupla verificação',
+      dataHora: '2025-02-15T12:10:00Z',
+      createdAt: serverTimestamp(),
+    });
+    badLevel4Batch.set(doc(nacDb, 'security_policies', 'unit_unit-a1'), {
+      targetType: 'UNIT',
+      targetId: 'unit-a1',
+      targetName: '1ª Esquadra',
+      provinceId: 'luanda',
+      level: 4,
+      lockdown: false,
+      lockdownReason: '',
+      allowOfflineMovements: false,
+      allowCrossUnitTransfers: true,
+      allowCsvExport: true,
+      allowPiiView: true,
+      requireDualCheckAbate: false,
+      maxAssignableRole: 'ADMIN_MUNICIPAL',
+      updatedByUid: 'admin-nac',
+      updatedByNome: 'Admin Nacional',
+      lastAuditLogId: 'log-bad-l4',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await assertFails(badLevel4Batch.commit());
+
+    // 4h. Origem Nível 3 + Destino Nível 3 com allowCrossUnitTransfers=false -> Transferência bloqueada no destino
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3-sym',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'security_policies', 'unit_unit-a1'), {
+        targetType: 'UNIT',
+        targetId: 'unit-a1',
+        targetName: '1ª Esquadra',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-u3-no-trf',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const destNoTrfBatch = writeBatch(provDb);
+    destNoTrfBatch.update(doc(provDb, 'inventory', 'asset-a'), {
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    destNoTrfBatch.set(doc(provDb, 'movements', 'mov-dest-notrf'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-15T12:15:00Z',
+      bemId: 'asset-a',
+      bemNumeroSerie: 'SN-A00',
+      unidadeOrigemId: 'unit-a',
+      unidadeDestinoId: 'unit-a1',
+      unitScopeIds: ['unit-a', 'unit-a1'],
+      provinceScopeIds: ['luanda'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-prov-luanda',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'GUIA-DEST-BLOCK',
+      observacoes: '',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertFails(destNoTrfBatch.commit());
+
+    // 4i. Bypass directo em /inventory (mudar unidadeId ou estado='Abatido' sem movimento válido) é bloqueado
+    await assertFails(
+      updateDoc(doc(nacDb, 'inventory', 'asset-a1'), {
+        estado: 'Abatido',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(provDb, 'inventory', 'asset-a'), {
+        unidadeId: 'unit-a1',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
 });
+
+
+

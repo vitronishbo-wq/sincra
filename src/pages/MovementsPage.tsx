@@ -1,4 +1,4 @@
-import { Plus, Search, X } from 'lucide-react';
+import { AlertTriangle, Plus, Search, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
 import { getRepositories } from '../services/repositories';
@@ -9,6 +9,8 @@ import {
   type Movement,
   type MovementType,
   type Personnel,
+  type SectorCapabilities,
+  type SecurityPolicy,
   type Unit,
 } from '../types';
 import { buildMovementsCsv, downloadCsvFile } from '../utils/csv';
@@ -21,6 +23,8 @@ interface MovementsPageProps {
   assets: Asset[];
   units: Unit[];
   personnel: Personnel[];
+  securityPolicies: SecurityPolicy[];
+  capabilities: SectorCapabilities;
   isOnline: boolean;
   onError: (err: unknown) => void;
 }
@@ -31,11 +35,16 @@ export function MovementsPage({
   assets,
   units,
   personnel,
+  securityPolicies,
+  capabilities,
   isOnline,
   onError,
 }: MovementsPageProps) {
   const repos = getRepositories();
-  const canWrite = !isAuditorRole(actor.role);
+  const canWrite =
+    !isAuditorRole(actor.role) &&
+    !capabilities.isLockdown &&
+    Object.values(capabilities.canRegisterMovementTypes).some(Boolean);
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
 
   const [search, setSearch] = useState('');
@@ -49,6 +58,12 @@ export function MovementsPage({
   const [docReferencia, setDocReferencia] = useState('');
   const [observacoes, setObservacoes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const effectiveTipo = useMemo<MovementType>(() => {
+    if (capabilities.canRegisterMovementTypes[tipo]) return tipo;
+    const firstAllowed = MOVEMENT_TYPES.find((t) => capabilities.canRegisterMovementTypes[t]);
+    return firstAllowed ?? 'Devolução';
+  }, [capabilities.canRegisterMovementTypes, tipo]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -64,11 +79,20 @@ export function MovementsPage({
   }, [movements, search, typeFilter]);
 
   const activeAssets = useMemo(() => assets.filter((a) => a.estado !== 'Abatido'), [assets]);
-  const blockedOffline = isCriticalMovementBlockedOffline(tipo, isOnline);
+  const blockedOffline =
+    (!isOnline && !capabilities.canUseOffline) ||
+    isCriticalMovementBlockedOffline(effectiveTipo, isOnline);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+
+    if (!capabilities.canRegisterMovementTypes[effectiveTipo]) {
+      onError(
+        `Política do sector (Nível ${capabilities.effectiveLevel}) não autoriza "${effectiveTipo}".`
+      );
+      return;
+    }
 
     const selectedAsset = assets.find((a) => a.id === bemId);
     if (!selectedAsset) {
@@ -77,19 +101,30 @@ export function MovementsPage({
     }
 
     if (blockedOffline) {
-      onError(`Operação "${tipo}" bloqueada em modo offline.`);
+      onError(`Operação "${effectiveTipo}" bloqueada em modo offline.`);
       return;
     }
 
-    const chosenPerson = personnel.find((p) => p.id === responsavelId);
-    const destId = tipo === 'Transferência' ? unidadeDestinoId : selectedAsset.unidadeId;
+    if (
+      effectiveTipo === 'Abate' &&
+      capabilities.requireDualCheckAbate &&
+      docReferencia.trim().length < 4
+    ) {
+      onError('Abate em Nível 4 exige referência documental válida (mínimo 4 caracteres).');
+      return;
+    }
+
+    const chosenPerson = capabilities.canViewPii
+      ? personnel.find((p) => p.id === responsavelId)
+      : undefined;
+    const destId = effectiveTipo === 'Transferência' ? unidadeDestinoId : selectedAsset.unidadeId;
     const originUnit = units.find((u) => u.id === selectedAsset.unidadeId) ?? null;
     const destUnit = units.find((u) => u.id === destId) ?? null;
     setSubmitting(true);
     try {
       await repos.movements.registerMovement(
         {
-          tipo,
+          tipo: effectiveTipo,
           bemId: selectedAsset.id,
           unidadeDestinoId: destId,
           responsavelRecebedorId: chosenPerson ? chosenPerson.id : null,
@@ -102,7 +137,8 @@ export function MovementsPage({
         actor,
         isOnline,
         originUnit,
-        destUnit
+        destUnit,
+        securityPolicies
       );
       setModalOpen(false);
       setBemId('');
@@ -116,7 +152,8 @@ export function MovementsPage({
   };
 
   const handleExport = () => {
-    const csv = buildMovementsCsv(filtered, units, actor.role);
+    if (!capabilities.canExportCsv) return;
+    const csv = buildMovementsCsv(filtered, units, actor.role, capabilities.canViewPii);
     downloadCsvFile(`sincra_movimentacoes_${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
@@ -154,13 +191,15 @@ export function MovementsPage({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50 whitespace-nowrap"
-          >
-            Exportar CSV
-          </button>
+          {capabilities.canExportCsv && (
+            <button
+              type="button"
+              onClick={handleExport}
+              className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50 whitespace-nowrap"
+            >
+              Exportar CSV
+            </button>
+          )}
 
           {canWrite && (
             <button
@@ -175,8 +214,54 @@ export function MovementsPage({
         </div>
       </div>
 
-      {/* Tabela Imutável (Zero editar/eliminar) */}
-      <div className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
+      {/* Lista compacta Mobile (320px+ zero overflow horizontal) */}
+      <div className="md:hidden rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        {filtered.length === 0 ? (
+          <div className="py-8 px-4 text-center text-sm text-slate-500">
+            Sem movimentações registadas.
+          </div>
+        ) : (
+          filtered.map((m) => {
+            const orig = unitMap.get(m.unidadeOrigemId) ?? m.unidadeOrigemId;
+            const dest = unitMap.get(m.unidadeDestinoId) ?? m.unidadeDestinoId;
+            return (
+              <div key={m.id} className="p-3.5 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {new Date(m.dataHora).toLocaleString('pt-AO', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}
+                    </div>
+                    <div className="text-sm font-semibold text-[#13233D] break-words">
+                      {m.tipo} · <span className="font-mono text-xs">{m.bemNumeroSerie}</span>
+                    </div>
+                  </div>
+                  <SyncBadge status={m.syncMeta.syncStatus} />
+                </div>
+                <div className="text-xs text-slate-600 break-words">
+                  {orig === dest ? orig : `${orig} → ${dest}`}
+                  {m.responsavelRecebedorNome
+                    ? ` · ${maskPersonName(
+                        m.responsavelRecebedorNome,
+                        actor.role,
+                        capabilities.canViewPii
+                      )}`
+                    : ''}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                  <span className="font-medium text-[#13233D]">{m.estadoBemResultante}</span>
+                  <span className="font-mono">{m.docReferencia || '—'}</span>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Tabela Imutável Desktop (Zero editar/eliminar) */}
+      <div className="hidden md:block rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 text-xs font-semibold text-[#13233D]">
@@ -217,10 +302,14 @@ export function MovementsPage({
                       {orig === dest ? orig : `${orig} → ${dest}`}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {maskPersonName(m.responsavelRecebedorNome, actor.role)}
+                      {maskPersonName(
+                        m.responsavelRecebedorNome,
+                        actor.role,
+                        capabilities.canViewPii
+                      )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {maskPersonName(m.registadoPorNome, actor.role)}
+                      {maskPersonName(m.registadoPorNome, actor.role, capabilities.canViewPii)}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">
                       {m.docReferencia || '—'}
@@ -285,23 +374,26 @@ export function MovementsPage({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Tipo</label>
                   <select
-                    value={tipo}
+                    value={effectiveTipo}
                     onChange={(e) => setTipo(e.target.value as MovementType)}
                     className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
                     {MOVEMENT_TYPES.map((t) => {
-                      const dis = isCriticalMovementBlockedOffline(t, isOnline);
+                      const blockedByPolicy = !capabilities.canRegisterMovementTypes[t];
+                      const dis =
+                        (!isOnline && !capabilities.canUseOffline) ||
+                        isCriticalMovementBlockedOffline(t, isOnline);
                       return (
-                        <option key={t} value={t} disabled={dis}>
+                        <option key={t} value={t} disabled={blockedByPolicy || dis}>
                           {t}
-                          {dis ? ' (Offline)' : ''}
+                          {blockedByPolicy ? ' (Restrito)' : dis ? ' (Offline)' : ''}
                         </option>
                       );
                     })}
                   </select>
                 </div>
 
-                {tipo === 'Transferência' ? (
+                {effectiveTipo === 'Transferência' ? (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Unidade Destino
@@ -329,28 +421,48 @@ export function MovementsPage({
                     </label>
                     <select
                       value={responsavelId}
+                      disabled={!capabilities.canViewPii}
                       onChange={(e) => setResponsavelId(e.target.value)}
-                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
                     >
                       <option value="">Arrecadação / Sem Recebedor</option>
-                      {personnel
-                        .filter((p) => p.estado === 'Ativo')
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.nomeCompleto} ({p.cargo})
-                          </option>
-                        ))}
+                      {capabilities.canViewPii &&
+                        personnel
+                          .filter((p) => p.estado === 'Ativo')
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.nomeCompleto} ({p.cargo})
+                            </option>
+                          ))}
                     </select>
                   </div>
                 )}
               </div>
 
+              {effectiveTipo === 'Abate' && capabilities.requireDualCheckAbate && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    <strong>Dupla Validação Documental (Nível 4):</strong> O abate definitivo
+                    requer indicação de guia ou despacho oficial (mínimo 4 caracteres) e gera
+                    registo de auditoria reforçada.
+                  </span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Doc. Referência
+                  {effectiveTipo === 'Abate' && capabilities.requireDualCheckAbate
+                    ? ' (Obrigatório para Abate)'
+                    : ''}
                 </label>
                 <input
                   type="text"
+                  required={effectiveTipo === 'Abate' && capabilities.requireDualCheckAbate}
+                  minLength={
+                    effectiveTipo === 'Abate' && capabilities.requireDualCheckAbate ? 4 : undefined
+                  }
                   value={docReferencia}
                   onChange={(e) => setDocReferencia(e.target.value)}
                   placeholder="Guia nº 2026/01"

@@ -7,6 +7,7 @@ import {
   type ActorContext,
   type Personnel,
   type PersonnelStatus,
+  type SectorCapabilities,
   type Unit,
 } from '../types';
 import { buildPersonnelCsv, downloadCsvFile } from '../utils/csv';
@@ -17,12 +18,19 @@ interface PersonnelPageProps {
   actor: ActorContext;
   personnel: Personnel[];
   units: Unit[];
+  capabilities: SectorCapabilities;
   onError: (err: unknown) => void;
 }
 
-export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPageProps) {
+export function PersonnelPage({
+  actor,
+  personnel,
+  units,
+  capabilities,
+  onError,
+}: PersonnelPageProps) {
   const repos = getRepositories();
-  const canWrite = canWritePersonnel(actor.role);
+  const canWrite = canWritePersonnel(actor.role) && capabilities.canManagePersonnel;
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
 
   const [search, setSearch] = useState('');
@@ -47,15 +55,18 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
     );
   }, [personnel, search]);
 
-  if (isAuditorRole(actor.role)) {
+  if (isAuditorRole(actor.role) || !capabilities.canViewPii) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
-        Dados nominais ocultos ao perfil Auditor (Sigilo PII).
+        {isAuditorRole(actor.role)
+          ? 'Dados nominais ocultos ao perfil Auditor (Sigilo PII).'
+          : 'Dados nominais ocultos pela política de contenção / sigilo PII deste sector.'}
       </div>
     );
   }
 
   const openCreate = () => {
+    if (!canWrite) return;
     setEditing(null);
     setNomeCompleto('');
     setNumeroMatricula('');
@@ -66,6 +77,7 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
   };
 
   const openEdit = (p: Personnel) => {
+    if (!canWrite) return;
     setEditing(p);
     setNomeCompleto(p.nomeCompleto);
     setNumeroMatricula(p.numeroMatricula);
@@ -104,7 +116,8 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
   };
 
   const handleExport = () => {
-    const csv = buildPersonnelCsv(filtered, units, actor.role);
+    if (!capabilities.canExportCsv) return;
+    const csv = buildPersonnelCsv(filtered, units, actor.role, capabilities.canViewPii);
     downloadCsvFile(`sincra_responsaveis_${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
@@ -126,13 +139,15 @@ export function PersonnelPage({ actor, personnel, units, onError }: PersonnelPag
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50"
-          >
-            Exportar CSV
-          </button>
+          {capabilities.canExportCsv && (
+            <button
+              type="button"
+              onClick={handleExport}
+              className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-[#13233D] hover:bg-slate-50"
+            >
+              Exportar CSV
+            </button>
+          )}
 
           {canWrite && (
             <button

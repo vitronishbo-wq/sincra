@@ -1,8 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AppShell, type NavRoute } from './components/AppShell';
+import { CentralAdminShell, type CentralNavRoute } from './components/CentralAdminShell';
+import { CentralLoginGateModal } from './components/CentralLoginGateModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ReportIncidentModal } from './components/ReportIncidentModal';
+import { SentinelLockOverlay, SentinelPinSetupModal } from './components/SentinelLockOverlay';
 import { useSincraAuth } from './hooks/useSincraAuth';
 import { useSincraData } from './hooks/useSincraData';
+import {
+  readSentinelLockState,
+  setSentinelLockedFlag,
+} from './services/auth/sentinelPin';
 import { AuditPage } from './pages/AuditPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { InventoryPage } from './pages/InventoryPage';
@@ -11,44 +19,279 @@ import { MovementsPage } from './pages/MovementsPage';
 import { PersonnelPage } from './pages/PersonnelPage';
 import { UnitsPage } from './pages/UnitsPage';
 import { UsersPage } from './pages/UsersPage';
+import { CentralCommandPage } from './pages/central/CentralCommandPage';
+import { CentralIncidentsPage } from './pages/central/CentralIncidentsPage';
+import { CentralTerritoryPage } from './pages/central/CentralTerritoryPage';
+import { SecurityPoliciesPage } from './pages/central/SecurityPoliciesPage';
+import type { ActorContext } from './types';
 
-function SincraWorkspace() {
-  const auth = useSincraAuth();
-  const data = useSincraData(auth.phase === 'authenticated' ? auth.actor : null);
+const SENTINEL_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+
+function OperationalWorkspace({
+  actor,
+  authError,
+  onClearAuthError,
+  onRequestCentralAccess,
+  onSignOut,
+}: {
+  actor: ActorContext;
+  authError: string | null;
+  onClearAuthError: () => void;
+  onRequestCentralAccess: (pendingWritesCount: number) => void;
+  onSignOut: (pendingWritesCount: number) => void;
+}) {
+  const data = useSincraData(actor, 'operational');
   const [activeRoute, setActiveRoute] = useState<NavRoute>('dashboard');
+  const [incidentModalOpen, setIncidentModalOpen] = useState(false);
+  const [incidentNotice, setIncidentNotice] = useState<string | null>(null);
+  const [sentinelSetupOpen, setSentinelSetupOpen] = useState(false);
+  const [sentinelLocked, setSentinelLocked] = useState<boolean>(() =>
+    Boolean(readSentinelLockState(actor.uid)?.locked)
+  );
 
   const unitName = useMemo(() => {
-    if (!auth.actor) return '';
-    return data.units.find((u) => u.id === auth.actor?.unidadeId)?.nome ?? auth.actor.unidadeId;
-  }, [auth.actor, data.units]);
+    return data.units.find((u) => u.id === actor.unidadeId)?.nome ?? actor.unidadeId;
+  }, [actor.unidadeId, data.units]);
 
-  if (auth.phase !== 'authenticated' || !auth.actor) {
+  const openIncidentsCount = useMemo(
+    () => data.incidents.filter((i) => i.estado !== 'RESOLVIDO').length,
+    [data.incidents]
+  );
+
+  useEffect(() => {
+    setSentinelLocked(Boolean(readSentinelLockState(actor.uid)?.locked));
+  }, [actor.uid]);
+
+  useEffect(() => {
+    if (sentinelLocked) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const resetIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      const existing = readSentinelLockState(actor.uid);
+      if (!existing) return;
+      timer = setTimeout(() => {
+        if (readSentinelLockState(actor.uid)) {
+          setSentinelLockedFlag(actor.uid, true);
+          setSentinelLocked(true);
+        }
+      }, SENTINEL_IDLE_TIMEOUT_MS);
+    };
+
+    resetIdleTimer();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
+    events.forEach((evt) => window.addEventListener(evt, resetIdleTimer, { passive: true }));
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
+    };
+  }, [actor.uid, sentinelLocked]);
+
+  const handleLockTerminal = () => {
+    const existing = readSentinelLockState(actor.uid);
+    if (existing) {
+      setSentinelLockedFlag(actor.uid, true);
+      setSentinelLocked(true);
+    } else {
+      setSentinelSetupOpen(true);
+    }
+  };
+
+  if (sentinelLocked) {
     return (
-      <LoginPage
-        phase={auth.phase}
-        authEmail={auth.authEmail}
-        error={auth.error}
-        onSignIn={auth.signIn}
-        onRegisterBootstrap={auth.registerBootstrapAccount}
-        onCompleteBootstrap={auth.completeBootstrap}
-        onResendVerification={auth.resendVerification}
-        onRecheckVerification={auth.recheckVerification}
-        onSignOut={auth.signOut}
+      <SentinelLockOverlay
+        actor={actor}
+        unitName={unitName}
+        networkSyncState={data.networkSyncState}
+        pendingWritesCount={data.pendingWritesCount}
+        capabilities={data.sectorCapabilities}
+        onUnlock={() => setSentinelLocked(false)}
+        onForceFullSignOut={() => onSignOut(data.pendingWritesCount)}
       />
     );
   }
 
   return (
-    <AppShell
+    <>
+      <AppShell
+        activeRoute={activeRoute}
+        onNavigate={setActiveRoute}
+        actor={actor}
+        unitName={unitName}
+        capabilities={data.sectorCapabilities}
+        openIncidentsCount={openIncidentsCount}
+        networkSyncState={data.networkSyncState}
+        pendingWritesCount={data.pendingWritesCount}
+        syncError={data.syncError}
+        authError={authError}
+        onDismissError={data.clearSyncError}
+        onDismissAuthError={onClearAuthError}
+        contingencyEntries={data.contingencyEntries}
+        onDismissContingencyEntry={data.dismissContingencyEntry}
+        onRequestCentralAccess={() => onRequestCentralAccess(data.pendingWritesCount)}
+        onReportIncident={() => setIncidentModalOpen(true)}
+        onLockTerminal={handleLockTerminal}
+        onSignOut={() => onSignOut(data.pendingWritesCount)}
+      >
+        {incidentNotice && (
+          <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
+            <span>{incidentNotice}</span>
+            <button
+              type="button"
+              onClick={() => setIncidentNotice(null)}
+              className="text-emerald-800 font-semibold hover:underline"
+            >
+              Dispensar
+            </button>
+          </div>
+        )}
+
+        {data.loading ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((k) => (
+                <div key={k} className="h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
+              ))}
+            </div>
+            <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+          </div>
+        ) : (
+          <>
+            {activeRoute === 'dashboard' && (
+              <DashboardPage
+                actor={actor}
+                assets={data.assets}
+                movements={data.movements}
+                units={data.units}
+                personnel={data.personnel}
+                securityPolicies={data.securityPolicies}
+                capabilities={data.sectorCapabilities}
+                isOnline={data.isOnline}
+                onError={data.reportError}
+                onOpenMovements={() => setActiveRoute('movements')}
+              />
+            )}
+            {activeRoute === 'inventory' && (
+              <InventoryPage
+                actor={actor}
+                assets={data.assets}
+                units={data.units}
+                personnel={data.personnel}
+                capabilities={data.sectorCapabilities}
+                onError={data.reportError}
+              />
+            )}
+            {activeRoute === 'movements' && (
+              <MovementsPage
+                actor={actor}
+                movements={data.movements}
+                assets={data.assets}
+                units={data.units}
+                personnel={data.personnel}
+                securityPolicies={data.securityPolicies}
+                capabilities={data.sectorCapabilities}
+                isOnline={data.isOnline}
+                onError={data.reportError}
+              />
+            )}
+            {activeRoute === 'personnel' && (
+              <PersonnelPage
+                actor={actor}
+                personnel={data.personnel}
+                units={data.units}
+                capabilities={data.sectorCapabilities}
+                onError={data.reportError}
+              />
+            )}
+            {activeRoute === 'units' && (
+              <UnitsPage
+                actor={actor}
+                units={data.units}
+                municipalities={data.municipalities}
+                communes={data.communes}
+                capabilities={data.sectorCapabilities}
+                onError={data.reportError}
+              />
+            )}
+            {activeRoute === 'users' && (
+              <UsersPage
+                actor={actor}
+                users={data.users}
+                units={data.units}
+                capabilities={data.sectorCapabilities}
+                isOnline={data.isOnline}
+                onError={data.reportError}
+              />
+            )}
+            {activeRoute === 'audit' && (
+              <AuditPage
+                actor={actor}
+                auditLogs={data.auditLogs}
+                units={data.units}
+                capabilities={data.sectorCapabilities}
+              />
+            )}
+          </>
+        )}
+      </AppShell>
+
+      <ReportIncidentModal
+        open={incidentModalOpen}
+        actor={actor}
+        units={data.units}
+        assets={data.assets}
+        onClose={() => setIncidentModalOpen(false)}
+        onSuccess={() =>
+          setIncidentNotice(
+            'Ocorrência crítica encaminhada com sucesso à Sala de Situação da Administração Central.'
+          )
+        }
+        onError={data.reportError}
+      />
+
+      <SentinelPinSetupModal
+        open={sentinelSetupOpen}
+        actor={actor}
+        onClose={() => setSentinelSetupOpen(false)}
+        onLocked={() => {
+          setSentinelSetupOpen(false);
+          setSentinelLocked(true);
+        }}
+      />
+    </>
+  );
+}
+
+function CentralWorkspace({
+  actor,
+  onSignOut,
+}: {
+  actor: ActorContext;
+  onSignOut: (pendingWritesCount: number) => void;
+}) {
+  const data = useSincraData(actor, 'central');
+  const [activeRoute, setActiveRoute] = useState<CentralNavRoute>('command');
+
+  const lockdownCount = useMemo(
+    () => data.securityPolicies.filter((p) => p.lockdown).length,
+    [data.securityPolicies]
+  );
+  const openIncidentsCount = useMemo(
+    () => data.incidents.filter((i) => i.estado !== 'RESOLVIDO').length,
+    [data.incidents]
+  );
+
+  return (
+    <CentralAdminShell
       activeRoute={activeRoute}
       onNavigate={setActiveRoute}
-      actor={auth.actor}
-      unitName={unitName}
+      actor={actor}
       networkSyncState={data.networkSyncState}
       pendingWritesCount={data.pendingWritesCount}
+      lockdownCount={lockdownCount}
+      openIncidentsCount={openIncidentsCount}
       syncError={data.syncError}
       onDismissError={data.clearSyncError}
-      onSignOut={() => void auth.signOut()}
+      onSignOut={() => onSignOut(data.pendingWritesCount)}
     >
       {data.loading ? (
         <div className="space-y-4">
@@ -57,53 +300,25 @@ function SincraWorkspace() {
               <div key={k} className="h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
             ))}
           </div>
-          <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+          <div className="h-72 rounded-xl border border-slate-200 bg-white animate-pulse" />
         </div>
       ) : (
         <>
-          {activeRoute === 'dashboard' && (
-            <DashboardPage
-              actor={auth.actor}
+          {activeRoute === 'command' && (
+            <CentralCommandPage
+              actor={actor}
+              units={data.units}
               assets={data.assets}
-              movements={data.movements}
-              units={data.units}
-              personnel={data.personnel}
-              isOnline={data.isOnline}
-              onError={data.reportError}
-              onOpenMovements={() => setActiveRoute('movements')}
-            />
-          )}
-          {activeRoute === 'inventory' && (
-            <InventoryPage
-              actor={auth.actor}
-              assets={data.assets}
-              units={data.units}
-              personnel={data.personnel}
+              securityPolicies={data.securityPolicies}
+              incidents={data.incidents}
+              auditLogs={data.auditLogs}
+              onNavigate={setActiveRoute}
               onError={data.reportError}
             />
           )}
-          {activeRoute === 'movements' && (
-            <MovementsPage
-              actor={auth.actor}
-              movements={data.movements}
-              assets={data.assets}
-              units={data.units}
-              personnel={data.personnel}
-              isOnline={data.isOnline}
-              onError={data.reportError}
-            />
-          )}
-          {activeRoute === 'personnel' && (
-            <PersonnelPage
-              actor={auth.actor}
-              personnel={data.personnel}
-              units={data.units}
-              onError={data.reportError}
-            />
-          )}
-          {activeRoute === 'units' && (
-            <UnitsPage
-              actor={auth.actor}
+          {activeRoute === 'territory' && (
+            <CentralTerritoryPage
+              actor={actor}
               units={data.units}
               municipalities={data.municipalities}
               communes={data.communes}
@@ -111,9 +326,27 @@ function SincraWorkspace() {
               onError={data.reportError}
             />
           )}
+          {activeRoute === 'policies' && (
+            <SecurityPoliciesPage
+              actor={actor}
+              units={data.units}
+              securityPolicies={data.securityPolicies}
+              onError={data.reportError}
+            />
+          )}
+          {activeRoute === 'incidents' && (
+            <CentralIncidentsPage
+              actor={actor}
+              units={data.units}
+              assets={data.assets}
+              incidents={data.incidents}
+              securityPolicies={data.securityPolicies}
+              onError={data.reportError}
+            />
+          )}
           {activeRoute === 'users' && (
             <UsersPage
-              actor={auth.actor}
+              actor={actor}
               users={data.users}
               units={data.units}
               isOnline={data.isOnline}
@@ -121,18 +354,70 @@ function SincraWorkspace() {
             />
           )}
           {activeRoute === 'audit' && (
-            <AuditPage actor={auth.actor} auditLogs={data.auditLogs} units={data.units} />
+            <AuditPage actor={actor} auditLogs={data.auditLogs} units={data.units} />
           )}
         </>
       )}
-    </AppShell>
+    </CentralAdminShell>
+  );
+}
+
+function SincraRouter() {
+  const auth = useSincraAuth();
+
+  if (auth.phase === 'central_reauth_required') {
+    return (
+      <CentralLoginGateModal
+        error={auth.error}
+        transitioning={auth.centralTransitioning}
+        onAuthenticate={auth.authenticateForCentralPanel}
+        onCancel={auth.cancelCentralAccess}
+      />
+    );
+  }
+
+  if (auth.phase === 'central_authenticated' && auth.actor) {
+    return (
+      <CentralWorkspace
+        actor={auth.actor}
+        onSignOut={(pending) => void auth.signOut(pending)}
+      />
+    );
+  }
+
+  if (auth.phase === 'authenticated' && auth.actor) {
+    return (
+      <OperationalWorkspace
+        actor={auth.actor}
+        authError={auth.error}
+        onClearAuthError={auth.clearError}
+        onRequestCentralAccess={(pending) => void auth.requestCentralAccess(pending)}
+        onSignOut={(pending) => void auth.signOut(pending)}
+      />
+    );
+  }
+
+  return (
+    <LoginPage
+      phase={auth.phase}
+      authStage={auth.authStage}
+      authEmail={auth.authEmail}
+      error={auth.error}
+      onSignIn={auth.signIn}
+      onSendPasswordReset={auth.sendPasswordReset}
+      onRegisterBootstrap={auth.registerBootstrapAccount}
+      onCompleteBootstrap={auth.completeBootstrap}
+      onResendVerification={auth.resendVerification}
+      onRecheckVerification={auth.recheckVerification}
+      onSignOut={auth.signOut}
+    />
   );
 }
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <SincraWorkspace />
+      <SincraRouter />
     </ErrorBoundary>
   );
 }

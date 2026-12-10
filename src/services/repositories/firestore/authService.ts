@@ -3,30 +3,54 @@ import {
   onAuthStateChanged,
   reload,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
 } from 'firebase/auth';
 import type { IAuthService } from '../../../types';
-import { getFirebaseServices } from '../../firebase/client';
+import {
+  getFirebaseServices,
+  onFirebaseSessionReset,
+  resetFirebaseSessionAndCache,
+} from '../../firebase/client';
 
 export const firestoreAuthService: IAuthService = {
   onAuthStateChange(callback) {
-    const services = getFirebaseServices();
-    if (!services) {
-      callback(null);
-      return () => {};
-    }
-    return onAuthStateChanged(services.auth, (user) => {
-      if (!user) {
+    let unsubAuth: (() => void) | null = null;
+
+    const bindAuthListener = () => {
+      if (unsubAuth) {
+        unsubAuth();
+        unsubAuth = null;
+      }
+      const services = getFirebaseServices();
+      if (!services) {
         callback(null);
         return;
       }
-      callback({
-        uid: user.uid,
-        email: user.email,
-        emailVerified: user.emailVerified,
+      unsubAuth = onAuthStateChanged(services.auth, (user) => {
+        if (!user) {
+          callback(null);
+          return;
+        }
+        callback({
+          uid: user.uid,
+          email: user.email,
+          emailVerified: user.emailVerified,
+        });
       });
-    });
+    };
+
+    bindAuthListener();
+    const unsubReset = onFirebaseSessionReset(bindAuthListener);
+
+    return () => {
+      unsubReset();
+      if (unsubAuth) {
+        unsubAuth();
+        unsubAuth = null;
+      }
+    };
   },
 
   async signIn(email, password) {
@@ -48,12 +72,37 @@ export const firestoreAuthService: IAuthService = {
     await firebaseSignOut(services.auth);
   },
 
+  async isolateAndResetSession(options) {
+    return resetFirebaseSessionAndCache(options);
+  },
+
   async sendVerificationEmail() {
     const services = getFirebaseServices();
     if (!services?.auth.currentUser) {
       throw new Error('Nenhum utilizador autenticado.');
     }
     await sendEmailVerification(services.auth.currentUser);
+  },
+
+  async sendPasswordReset(email) {
+    const services = getFirebaseServices();
+    if (!services) {
+      throw new Error('Firebase não configurado.');
+    }
+    const normalized = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      throw new Error('Introduza um endereço de email institucional válido.');
+    }
+    try {
+      await sendPasswordResetEmail(services.auth, normalized);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Anti-enumeração: nunca revelar se o endereço existe ou não na base Auth
+      if (msg.includes('auth/user-not-found')) {
+        return;
+      }
+      throw err;
+    }
   },
 
   async reloadCurrentUser() {

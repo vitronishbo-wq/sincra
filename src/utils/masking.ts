@@ -10,10 +10,11 @@ export function isAuditorRole(role: AnyUserRole | null | undefined): boolean {
 
 export function maskPersonName(
   name: string | null | undefined,
-  role: AnyUserRole | null | undefined
+  role: AnyUserRole | null | undefined,
+  canViewPii = true
 ): string {
   if (!name) return '—';
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return REDACTED_NAME;
   }
   return name;
@@ -21,10 +22,11 @@ export function maskPersonName(
 
 export function maskMatricula(
   matricula: string | null | undefined,
-  role: AnyUserRole | null | undefined
+  role: AnyUserRole | null | undefined,
+  canViewPii = true
 ): string {
   if (!matricula) return '—';
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return REDACTED_ID;
   }
   return matricula;
@@ -32,10 +34,11 @@ export function maskMatricula(
 
 export function maskEmail(
   email: string | null | undefined,
-  role: AnyUserRole | null | undefined
+  role: AnyUserRole | null | undefined,
+  canViewPii = true
 ): string {
   if (!email) return '—';
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return REDACTED_ID;
   }
   return email;
@@ -43,15 +46,16 @@ export function maskEmail(
 
 /**
  * Projecção de serviço para separar PII do canal de auditoria:
- * - Auditores recebem apenas metadados institucionais (nunca hidratam /pii_records e limpam campos legados).
- * - Administradores/Operadores dentro do âmbito hidratam o nome/cargo a partir de /pii_records (ou legado).
+ * - Auditores (ou sectores com allowPiiView=false / Nível 1 Contenção) recebem apenas metadados institucionais.
+ * - Administradores/Operadores autorizados hidratam nome/cargo a partir de /pii_records (ou legado).
  */
 export function projectAssetForActor(
   asset: Asset,
   role: AnyUserRole,
-  piiByEntityKey: Map<string, PiiRecord>
+  piiByEntityKey: Map<string, PiiRecord>,
+  canViewPii = true
 ): Asset {
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return {
       ...asset,
       responsavelAtualId: null,
@@ -77,9 +81,10 @@ export function projectAssetForActor(
 export function projectMovementForActor(
   movement: Movement,
   role: AnyUserRole,
-  piiByEntityKey: Map<string, PiiRecord>
+  piiByEntityKey: Map<string, PiiRecord>,
+  canViewPii = true
 ): Movement {
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return {
       ...movement,
       responsavelRecebedorId: null,
@@ -102,9 +107,10 @@ export function projectMovementForActor(
 export function projectAuditLogForActor(
   log: AuditLog,
   role: AnyUserRole,
-  piiByEntityKey: Map<string, PiiRecord>
+  piiByEntityKey: Map<string, PiiRecord>,
+  canViewPii = true
 ): AuditLog {
-  if (isAuditorRole(role)) {
+  if (isAuditorRole(role) || !canViewPii) {
     return {
       ...log,
       actorNome: REDACTED_NAME,

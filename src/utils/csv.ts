@@ -35,7 +35,8 @@ export function formatUnitsMap(units: Unit[]): Map<string, string> {
 export function buildInventoryCsv(
   assets: Asset[],
   units: Unit[],
-  role: AnyUserRole
+  role: AnyUserRole,
+  canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -60,7 +61,7 @@ export function buildInventoryCsv(
     a.modelo,
     a.dataAquisicao,
     unitMap.get(a.unidadeId) ?? a.unidadeId,
-    maskPersonName(a.responsavelAtualNome, role),
+    maskPersonName(a.responsavelAtualNome, role, canViewPii),
     a.estado,
     a.syncMeta.syncStatus,
     a.observacoes,
@@ -72,7 +73,8 @@ export function buildInventoryCsv(
 export function buildMovementsCsv(
   movements: Movement[],
   units: Unit[],
-  role: AnyUserRole
+  role: AnyUserRole,
+  canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -98,9 +100,9 @@ export function buildMovementsCsv(
     m.bemNumeroSerie,
     unitMap.get(m.unidadeOrigemId) ?? m.unidadeOrigemId,
     unitMap.get(m.unidadeDestinoId) ?? m.unidadeDestinoId,
-    maskPersonName(m.responsavelRecebedorNome, role),
-    isAuditorRole(role) ? '—' : m.responsavelRecebedorCargo || '—',
-    maskPersonName(m.registadoPorNome, role),
+    maskPersonName(m.responsavelRecebedorNome, role, canViewPii),
+    isAuditorRole(role) || !canViewPii ? '—' : m.responsavelRecebedorCargo || '—',
+    maskPersonName(m.registadoPorNome, role, canViewPii),
     m.docReferencia,
     m.estadoBemResultante,
     m.syncMeta.syncStatus,
@@ -113,7 +115,8 @@ export function buildMovementsCsv(
 export function buildPersonnelCsv(
   personnel: Personnel[],
   units: Unit[],
-  role: AnyUserRole
+  role: AnyUserRole,
+  canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -128,8 +131,8 @@ export function buildPersonnelCsv(
 
   const rows = personnel.map((p) => [
     p.id,
-    maskPersonName(p.nomeCompleto, role),
-    maskMatricula(p.numeroMatricula, role),
+    maskPersonName(p.nomeCompleto, role, canViewPii),
+    maskMatricula(p.numeroMatricula, role, canViewPii),
     p.cargo,
     unitMap.get(p.unidadeId) ?? p.unidadeId,
     p.estado,
@@ -142,7 +145,8 @@ export function buildPersonnelCsv(
 export function buildAuditCsv(
   logs: AuditLog[],
   units: Unit[],
-  role: AnyUserRole
+  role: AnyUserRole,
+  canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
   const headers = [
@@ -165,7 +169,7 @@ export function buildAuditCsv(
     l.entidade,
     l.entidadeId,
     unitMap.get(l.unidadeId) ?? l.unidadeId,
-    maskPersonName(l.actorNome, role),
+    maskPersonName(l.actorNome, role, canViewPii),
     l.actorRole,
     l.resumo,
     l.syncMeta.syncStatus,

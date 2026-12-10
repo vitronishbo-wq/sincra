@@ -1,7 +1,7 @@
 import { Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
-import type { ActorContext, AuditLog, Unit } from '../types';
+import type { ActorContext, AuditLog, SectorCapabilities, Unit } from '../types';
 import { buildAuditCsv, downloadCsvFile } from '../utils/csv';
 import { maskPersonName } from '../utils/masking';
 
@@ -9,12 +9,17 @@ interface AuditPageProps {
   actor: ActorContext;
   auditLogs: AuditLog[];
   units: Unit[];
+  capabilities?: SectorCapabilities;
 }
 
-export function AuditPage({ actor, auditLogs, units }: AuditPageProps) {
+export function AuditPage({ actor, auditLogs, units, capabilities }: AuditPageProps) {
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
   const [search, setSearch] = useState('');
   const [entityFilter, setEntityFilter] = useState('ALL');
+  const canExport = capabilities
+    ? capabilities.canExportCsv
+    : actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL';
+  const canViewPii = capabilities ? capabilities.canViewPii : true;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -30,7 +35,8 @@ export function AuditPage({ actor, auditLogs, units }: AuditPageProps) {
   }, [auditLogs, entityFilter, search]);
 
   const handleExport = () => {
-    const csv = buildAuditCsv(filtered, units, actor.role);
+    if (!canExport) return;
+    const csv = buildAuditCsv(filtered, units, actor.role, canViewPii);
     downloadCsvFile(`sincra_auditoria_${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
@@ -64,19 +70,23 @@ export function AuditPage({ actor, auditLogs, units }: AuditPageProps) {
             <option value="personnel">Responsáveis</option>
             <option value="units">Unidades</option>
             <option value="users">Utilizadores</option>
+            <option value="security_policies">Políticas de Segurança</option>
+            <option value="incidents">Incidentes Críticos</option>
             <option value="municipalities">Municípios (Catálogo)</option>
             <option value="communes">Comunas (Catálogo)</option>
             <option value="system">Sistema</option>
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExport}
-          className="min-h-[42px] rounded-lg bg-[#182945] px-4 text-sm font-medium text-white hover:bg-[#1E3356] whitespace-nowrap"
-        >
-          Exportar CSV
-        </button>
+        {canExport && (
+          <button
+            type="button"
+            onClick={handleExport}
+            className="min-h-[42px] rounded-lg bg-[#182945] px-4 text-sm font-medium text-white hover:bg-[#1E3356] whitespace-nowrap"
+          >
+            Exportar CSV
+          </button>
+        )}
       </div>
 
       {/* Tabela Só-Leitura Imutável */}
@@ -117,7 +127,7 @@ export function AuditPage({ actor, auditLogs, units }: AuditPageProps) {
                     {unitMap.get(l.unidadeId) ?? l.unidadeId}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap">
-                    {maskPersonName(l.actorNome, actor.role)} ({l.actorRole})
+                    {maskPersonName(l.actorNome, actor.role, canViewPii)} ({l.actorRole})
                   </td>
                   <td className="py-3 px-4 min-w-[220px]">{l.resumo}</td>
                   <td className="py-3 px-4 whitespace-nowrap">

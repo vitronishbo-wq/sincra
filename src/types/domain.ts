@@ -277,7 +277,12 @@ export type AuditAction =
   | 'MUNICIPALITY_CREATE'
   | 'MUNICIPALITY_UPDATE'
   | 'COMMUNE_CREATE'
-  | 'COMMUNE_UPDATE';
+  | 'COMMUNE_UPDATE'
+  | 'POLICY_UPDATE'
+  | 'SECTOR_LOCKDOWN'
+  | 'SECTOR_UNLOCK'
+  | 'INCIDENT_CREATE'
+  | 'INCIDENT_UPDATE';
 
 export interface AuditLog {
   id: string;
@@ -290,7 +295,9 @@ export interface AuditLog {
     | 'movements'
     | 'system'
     | 'municipalities'
-    | 'communes';
+    | 'communes'
+    | 'security_policies'
+    | 'incidents';
   entidadeId: string;
   unidadeId: string;
   provinceId?: ProvinceId;

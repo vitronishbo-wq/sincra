@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   orderBy,
   query,
@@ -65,13 +66,14 @@ function mapUserDoc(uid: string, data: DocumentData, syncMeta: SyncMetadata): Ap
 }
 
 export const firestoreUserRepository: IUserRepository = {
-  async getByUid(uid: string): Promise<AppUser | null> {
+  async getByUid(uid: string, options?: { fromServer?: boolean }): Promise<AppUser | null> {
     const services = getFirebaseServices();
     if (!services) return null;
 
     const path = `users/${uid}`;
     try {
-      const snap = await getDoc(doc(services.db, 'users', uid));
+      const ref = doc(services.db, 'users', uid);
+      const snap = options?.fromServer ? await getDocFromServer(ref) : await getDoc(ref);
       if (!snap.exists()) return null;
       return mapUserDoc(snap.id, snap.data(), {
         hasPendingWrites: snap.metadata.hasPendingWrites,

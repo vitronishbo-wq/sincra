@@ -1,15 +1,5 @@
-import {
-  BookOpen,
-  Building2,
-  Database,
-  MapPin,
-  Plus,
-  RefreshCw,
-  Search,
-  X,
-} from 'lucide-react';
+import { Building2, MapPin, Plus, Search, ShieldAlert, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
-import { AngolaMap } from '../components/AngolaMap';
 import { SyncBadge } from '../components/SyncBadge';
 import { TerritorySelector } from '../components/TerritorySelector';
 import { PROVINCES, PROVINCE_BY_ID } from '../data/angolaGeography';
@@ -23,13 +13,12 @@ import {
   type CoordinateVerification,
   type Municipality,
   type ProvinceId,
-  type TerritorialCatalogLog,
+  type SectorCapabilities,
   type Unit,
   type UnitStatus,
   type UnitType,
 } from '../types';
 import {
-  canManageTerritorialCatalog,
   canManageUnits,
   getAllowedProvinceIds,
   isUnitWithinScope,
@@ -41,7 +30,7 @@ interface UnitsPageProps {
   units: Unit[];
   municipalities: Municipality[];
   communes: Commune[];
-  catalogLogs: TerritorialCatalogLog[];
+  capabilities?: SectorCapabilities;
   onError: (err: unknown) => void;
 }
 
@@ -50,12 +39,12 @@ export function UnitsPage({
   units,
   municipalities,
   communes,
-  catalogLogs,
+  capabilities,
   onError,
 }: UnitsPageProps) {
   const repos = getRepositories();
-  const canEdit = canManageUnits(actor.role);
-  const canEditCatalog = canManageTerritorialCatalog(actor);
+  const canEdit =
+    canManageUnits(actor.role) && (capabilities ? capabilities.canManageUnitsInSector : true);
   const allowedProvinceIds = useMemo(() => getAllowedProvinceIds(actor), [actor]);
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
@@ -63,7 +52,7 @@ export function UnitsPage({
   const comMap = useMemo(() => new Map(communes.map((c) => [c.id, c.name])), [communes]);
 
   const defaultProvinceId: ProvinceId =
-    allowedProvinceIds === 'ALL' ? 'ALL' as unknown as ProvinceId : allowedProvinceIds[0] ?? 'luanda';
+    allowedProvinceIds === 'ALL' ? 'luanda' : allowedProvinceIds[0] ?? 'luanda';
 
   const [search, setSearch] = useState('');
   const [selectedProvinceFilter, setSelectedProvinceFilter] = useState<ProvinceId | 'ALL'>(
@@ -72,16 +61,13 @@ export function UnitsPage({
   const [unitTypeFilter, setUnitTypeFilter] = useState<UnitType | 'ALL'>('ALL');
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
 
-  // Modal de Unidade
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Unit | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [nome, setNome] = useState('');
   const [codigo, setCodigo] = useState('');
   const [tipoUnidade, setTipoUnidade] = useState<UnitType>('ESQUADRA');
-  const [provinceId, setProvinceId] = useState<ProvinceId>(
-    allowedProvinceIds === 'ALL' ? 'luanda' : defaultProvinceId
-  );
+  const [provinceId, setProvinceId] = useState<ProvinceId>(defaultProvinceId);
   const [municipalityId, setMunicipalityId] = useState<string | null>(null);
   const [communeId, setCommuneId] = useState<string | null>(null);
   const [unidadeSuperiorId, setUnidadeSuperiorId] = useState<string>('');
@@ -89,18 +75,6 @@ export function UnitsPage({
   const [lngInput, setLngInput] = useState('');
   const [coordVerification, setCoordVerification] = useState<CoordinateVerification>('PROVISIONAL');
   const [estado, setEstado] = useState<UnitStatus>('Ativa');
-
-  // Drawer/Modal de Catálogo Territorial (restrito a ADMIN_NACIONAL)
-  const [catalogOpen, setCatalogOpen] = useState(false);
-  const [catalogBusy, setCatalogBusy] = useState(false);
-  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
-  const [catEntity, setCatEntity] = useState<'municipality' | 'commune'>('municipality');
-  const [catProvinceId, setCatProvinceId] = useState<ProvinceId>('luanda');
-  const [catMunicipalityId, setCatMunicipalityId] = useState<string>('');
-  const [catName, setCatName] = useState('');
-  const [catIsSeat, setCatIsSeat] = useState(false);
-  const [catDiploma, setCatDiploma] = useState('Lei n.º 14/24');
-  const [migrating, setMigrating] = useState(false);
 
   const visibleProvinces = useMemo(() => {
     if (allowedProvinceIds === 'ALL') return PROVINCES;
@@ -131,18 +105,8 @@ export function UnitsPage({
     return filtered[0] ?? null;
   }, [filtered, selectedUnitId, units]);
 
-  const legacyNeedingMigration = useMemo(
-    () =>
-      units.filter(
-        (u) =>
-          u.needsTerritorialMigration ||
-          !u.tipoUnidade ||
-          (u.unidadeSuperiorId && u.ancestorIds.length === 0)
-      ).length,
-    [units]
-  );
-
   const openCreate = () => {
+    if (!canEdit) return;
     setEditing(null);
     setNome('');
     setCodigo('');
@@ -165,6 +129,7 @@ export function UnitsPage({
   };
 
   const openEdit = (u: Unit) => {
+    if (!canEdit) return;
     setEditing(u);
     setNome(u.nome);
     setCodigo(u.codigo);
@@ -231,105 +196,20 @@ export function UnitsPage({
     }
   };
 
-  const handleSeedCatalog = async () => {
-    if (!canEditCatalog) return;
-    setCatalogBusy(true);
-    setCatalogNotice(null);
-    try {
-      const res = await repos.catalog.seedOfficialCatalog(actor);
-      setCatalogNotice(
-        `Carga Lei n.º 14/24 concluída: +${res.municipalities} municípios e +${res.communes} comunas.`
-      );
-    } catch (err) {
-      onError(err);
-    } finally {
-      setCatalogBusy(false);
-    }
-  };
-
-  const handleCatalogCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!canEditCatalog) return;
-    setCatalogBusy(true);
-    setCatalogNotice(null);
-    try {
-      if (catEntity === 'municipality') {
-        await repos.catalog.createMunicipality(
-          {
-            provinceId: catProvinceId,
-            name: catName,
-            isProvincialSeat: catIsSeat,
-            diplomaReferencia: catDiploma,
-            estado: 'Ativo',
-          },
-          actor
-        );
-        setCatalogNotice(`Município "${catName}" registado com histórico oficial.`);
-      } else {
-        if (!catMunicipalityId) {
-          onError('Seleccione o município oficial para associar a comuna.');
-          return;
-        }
-        await repos.catalog.createCommune(
-          {
-            municipalityId: catMunicipalityId,
-            provinceId: catProvinceId,
-            name: catName,
-            diplomaReferencia: catDiploma,
-            estado: 'Ativo',
-          },
-          actor
-        );
-        setCatalogNotice(`Comuna "${catName}" registada com histórico oficial.`);
-      }
-      setCatName('');
-    } catch (err) {
-      onError(err);
-    } finally {
-      setCatalogBusy(false);
-    }
-  };
-
-  const handleToggleMunStatus = async (m: Municipality) => {
-    if (!canEditCatalog) return;
-    try {
-      await repos.catalog.updateMunicipality(
-        {
-          id: m.id,
-          provinceId: m.provinceId,
-          name: m.name,
-          isProvincialSeat: m.isProvincialSeat,
-          diplomaReferencia: m.diplomaReferencia,
-          estado: m.estado === 'Ativo' ? 'Inativo' : 'Ativo',
-        },
-        actor
-      );
-    } catch (err) {
-      onError(err);
-    }
-  };
-
-  const handleMigrateLegacy = async () => {
-    if (!canEditCatalog) return;
-    setMigrating(true);
-    try {
-      const count = await repos.units.migrateLegacyUnits(units, actor);
-      setCatalogNotice(`Migração concluída: ${count} unidade(s) actualizada(s).`);
-    } catch (err) {
-      onError(err);
-    } finally {
-      setMigrating(false);
-    }
-  };
-
-  const catalogProvinceMuns = useMemo(
-    () => municipalities.filter((m) => m.provinceId === catProvinceId),
-    [catProvinceId, municipalities]
-  );
-
   return (
     <div className="space-y-4 w-full min-w-0">
-      {/* Barra de pesquisa, filtros e acções */}
+      {capabilities && (capabilities.isLockdown || capabilities.effectiveLevel === 1) && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-950 flex items-center gap-2">
+          <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
+          <span>
+            {capabilities.isLockdown
+              ? 'Criação e alteração de unidades bloqueadas durante o Lockdown sectorial.'
+              : 'Em Nível 1 (Contenção), a gestão orgânica de unidades encontra-se em modo só-leitura.'}
+          </span>
+        </div>
+      )}
+
+      {/* Barra de pesquisa, filtros e acção operacional */}
       <div className="rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 min-w-0">
           <div className="relative min-w-0">
@@ -352,7 +232,7 @@ export function UnitsPage({
             onChange={(e) => setSelectedProvinceFilter(e.target.value as ProvinceId | 'ALL')}
             className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
           >
-            {allowedProvinceIds === 'ALL' && <option value="ALL">Todas as 21 Províncias</option>}
+            {allowedProvinceIds === 'ALL' && <option value="ALL">Todas as Províncias</option>}
             {visibleProvinces.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -375,61 +255,151 @@ export function UnitsPage({
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {canEditCatalog && (
-            <button
-              type="button"
-              onClick={() => setCatalogOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-xs sm:text-sm font-medium text-[#13233D] hover:bg-slate-50"
-            >
-              <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Catálogo Territorial</span>
-            </button>
-          )}
-
-          {canEditCatalog && legacyNeedingMigration > 0 && (
-            <button
-              type="button"
-              disabled={migrating}
-              onClick={() => void handleMigrateLegacy()}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-            >
-              <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Migrar ({legacyNeedingMigration})</span>
-            </button>
-          )}
-
-          {canEdit && (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966]"
-            >
-              <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Nova Unidade</span>
-            </button>
-          )}
-        </div>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] shrink-0"
+          >
+            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Nova Unidade</span>
+          </button>
+        )}
       </div>
 
-      {/* Mapa Nacional/Provincial + Painel Lateral (Desktop) / Detalhe Expansível (Mobile) */}
+      {/* Área operacional: Lista/Tabela da Jurisdição + Ficha Territorial da Unidade (sem Mapa Nacional) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <div className="lg:col-span-7 min-w-0">
-          <AngolaMap
-            units={filtered}
-            selectedProvinceId={selectedProvinceFilter}
-            selectedUnitId={selectedUnit?.id ?? null}
-            allowedProvinceIds={allowedProvinceIds}
-            onSelectProvince={(pid) => setSelectedProvinceFilter(pid)}
-            onSelectUnit={(u) => setSelectedUnitId(u.id)}
-          />
+        <div className="lg:col-span-8 min-w-0">
+          {/* Lista compacta Mobile (zero overflow em 320px) */}
+          <div className="md:hidden space-y-2.5">
+            {filtered.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
+                Sem unidades no filtro actual.
+              </div>
+            ) : (
+              filtered.map((u) => {
+                const isSelected = selectedUnit?.id === u.id;
+                return (
+                  <div
+                    key={u.id}
+                    onClick={() => setSelectedUnitId(u.id)}
+                    className={`rounded-xl border bg-white p-3.5 space-y-1.5 cursor-pointer ${
+                      isSelected ? 'border-[#13294B] ring-1 ring-[#13294B]/20' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-[#13233D] break-words">
+                          {u.nome}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          <span className="font-mono">{u.codigo}</span> ·{' '}
+                          {UNIT_TYPE_LABELS[u.tipoUnidade]}
+                        </div>
+                      </div>
+                      <SyncBadge status={u.syncMeta.syncStatus} />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                      <span className="truncate">
+                        {u.provincia}
+                        {u.municipalityId && munMap.get(u.municipalityId)
+                          ? ` · ${munMap.get(u.municipalityId)}`
+                          : ''}
+                      </span>
+                      {canEdit && isUnitWithinScope(u, actor) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEdit(u);
+                          }}
+                          className="text-xs font-semibold text-[#13294B] shrink-0"
+                        >
+                          Editar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Tabela completa Desktop */}
+          <div className="hidden md:block rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-semibold text-[#13233D]">
+                  <th className="py-3 px-4 whitespace-nowrap">Nome</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Código</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Tipologia</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Província / Município</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Estado</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Sincronização</th>
+                  {canEdit && <th className="py-3 px-4 whitespace-nowrap text-right">Acção</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm text-[#1E293B]">
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={canEdit ? 7 : 6} className="py-8 text-center text-slate-500">
+                      Sem unidades registadas.
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.map((u) => (
+                    <tr
+                      key={u.id}
+                      onClick={() => setSelectedUnitId(u.id)}
+                      className={`hover:bg-slate-50/80 cursor-pointer ${
+                        selectedUnit?.id === u.id ? 'bg-sky-50/50' : ''
+                      }`}
+                    >
+                      <td className="py-3 px-4 whitespace-nowrap font-medium">{u.nome}</td>
+                      <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">{u.codigo}</td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs">
+                        {UNIT_TYPE_LABELS[u.tipoUnidade]}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {u.provincia}
+                        {u.municipalityId && munMap.get(u.municipalityId)
+                          ? ` · ${munMap.get(u.municipalityId)}`
+                          : ''}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{u.estado}</td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <SyncBadge status={u.syncMeta.syncStatus} />
+                      </td>
+                      {canEdit && (
+                        <td className="py-3 px-4 whitespace-nowrap text-right">
+                          {isUnitWithinScope(u, actor) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEdit(u);
+                              }}
+                              className="min-h-[36px] px-2.5 text-xs font-medium text-[#182945] hover:underline"
+                            >
+                              Editar
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div className="lg:col-span-5 min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
+        {/* Ficha Territorial da Unidade */}
+        <div className="lg:col-span-4 min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-3">
           <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
             <div className="min-w-0">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Ficha Territorial da Unidade
+                Ficha da Unidade
               </div>
               <h2 className="text-base font-bold text-[#13233D] truncate mt-0.5">
                 {selectedUnit ? selectedUnit.nome : 'Nenhuma unidade seleccionada'}
@@ -506,7 +476,7 @@ export function UnitsPage({
                       {selectedUnit.coordenadas.longitude.toFixed(4)}
                     </span>
                   ) : (
-                    <span className="text-slate-500">Estimativa pelo centro provincial</span>
+                    <span className="text-slate-500">Sem coordenadas GPS registadas</span>
                   )}
                 </div>
                 <span
@@ -522,7 +492,7 @@ export function UnitsPage({
                     ? 'Verificado'
                     : selectedUnit.coordenadas
                       ? 'Provisório'
-                      : 'Estimativa'}
+                      : 'Local'}
                 </span>
               </div>
 
@@ -535,134 +505,10 @@ export function UnitsPage({
             </div>
           ) : (
             <div className="py-6 text-center text-xs text-slate-500">
-              Seleccione uma unidade no mapa ou na lista abaixo para consultar a sua jurisdição.
+              Seleccione uma unidade na lista para consultar a sua jurisdição local.
             </div>
           )}
         </div>
-      </div>
-
-      {/* Lista compacta Mobile (zero overflow em 320px) */}
-      <div className="md:hidden space-y-2.5">
-        {filtered.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500">
-            Sem unidades no filtro actual.
-          </div>
-        ) : (
-          filtered.map((u) => {
-            const isSelected = selectedUnit?.id === u.id;
-            return (
-              <div
-                key={u.id}
-                onClick={() => setSelectedUnitId(u.id)}
-                className={`rounded-xl border bg-white p-3.5 space-y-1.5 cursor-pointer ${
-                  isSelected ? 'border-[#13294B] ring-1 ring-[#13294B]/20' : 'border-slate-200'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-sm text-[#13233D] break-words">{u.nome}</div>
-                    <div className="text-xs text-slate-500">
-                      <span className="font-mono">{u.codigo}</span> · {UNIT_TYPE_LABELS[u.tipoUnidade]}
-                    </div>
-                  </div>
-                  <SyncBadge status={u.syncMeta.syncStatus} />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1">
-                  <span className="truncate">
-                    {u.provincia}
-                    {u.municipalityId && munMap.get(u.municipalityId)
-                      ? ` · ${munMap.get(u.municipalityId)}`
-                      : ''}
-                  </span>
-                  {canEdit && isUnitWithinScope(u, actor) && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openEdit(u);
-                      }}
-                      className="text-xs font-semibold text-[#13294B] shrink-0"
-                    >
-                      Editar
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Tabela completa Desktop */}
-      <div className="hidden md:block rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-slate-200 text-xs font-semibold text-[#13233D]">
-              <th className="py-3 px-4 whitespace-nowrap">Nome</th>
-              <th className="py-3 px-4 whitespace-nowrap">Código</th>
-              <th className="py-3 px-4 whitespace-nowrap">Tipologia</th>
-              <th className="py-3 px-4 whitespace-nowrap">Província / Município</th>
-              <th className="py-3 px-4 whitespace-nowrap">Unidade Superior</th>
-              <th className="py-3 px-4 whitespace-nowrap">Estado</th>
-              <th className="py-3 px-4 whitespace-nowrap">Sincronização</th>
-              {canEdit && <th className="py-3 px-4 whitespace-nowrap text-right">Acção</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-sm text-[#1E293B]">
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan={canEdit ? 8 : 7} className="py-8 text-center text-slate-500">
-                  Sem unidades registadas.
-                </td>
-              </tr>
-            ) : (
-              filtered.map((u) => (
-                <tr
-                  key={u.id}
-                  onClick={() => setSelectedUnitId(u.id)}
-                  className={`hover:bg-slate-50/80 cursor-pointer ${
-                    selectedUnit?.id === u.id ? 'bg-sky-50/50' : ''
-                  }`}
-                >
-                  <td className="py-3 px-4 whitespace-nowrap font-medium">{u.nome}</td>
-                  <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">{u.codigo}</td>
-                  <td className="py-3 px-4 whitespace-nowrap text-xs">
-                    {UNIT_TYPE_LABELS[u.tipoUnidade]}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {u.provincia}
-                    {u.municipalityId && munMap.get(u.municipalityId)
-                      ? ` · ${munMap.get(u.municipalityId)}`
-                      : ''}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    {u.unidadeSuperiorId ? unitMap.get(u.unidadeSuperiorId)?.nome ?? '—' : '—'}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{u.estado}</td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    <SyncBadge status={u.syncMeta.syncStatus} />
-                  </td>
-                  {canEdit && (
-                    <td className="py-3 px-4 whitespace-nowrap text-right">
-                      {isUnitWithinScope(u, actor) && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openEdit(u);
-                          }}
-                          className="min-h-[36px] px-2.5 text-xs font-medium text-[#182945] hover:underline"
-                        >
-                          Editar
-                        </button>
-                      )}
-                    </td>
-                  )}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
       </div>
 
       {/* Modal Criar / Editar Unidade */}
@@ -839,193 +685,6 @@ export function UnitsPage({
                 {submitting ? 'A guardar...' : 'Guardar Unidade'}
               </button>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Gestão do Catálogo Territorial (Estritamente ADMIN_NACIONAL) */}
-      {catalogOpen && canEditCatalog && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4">
-          <div className="w-full sm:max-w-2xl rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5 max-h-[92vh] overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h2 className="text-base font-bold text-[#13233D] flex items-center gap-2">
-                  <Database className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
-                  Catálogo Territorial Oficial (ADMIN_NACIONAL)
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  21 Províncias fixas · Municípios e Comunas dinâmicos com histórico imutável.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCatalogOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            {catalogNotice && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-                {catalogNotice}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 p-3">
-              <div className="text-xs text-slate-700">
-                Activos no Firestore: <strong>{municipalities.length}</strong> municípios e{' '}
-                <strong>{communes.length}</strong> comunas.
-              </div>
-              <button
-                type="button"
-                disabled={catalogBusy}
-                onClick={() => void handleSeedCatalog()}
-                className="min-h-[38px] rounded-lg bg-[#13294B] px-3.5 text-xs font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
-              >
-                {catalogBusy ? 'A sincronizar...' : 'Carregar Base Lei n.º 14/24'}
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleCatalogCreate(e)}
-              className="rounded-xl border border-slate-200 p-3.5 space-y-3"
-            >
-              <div className="text-xs font-semibold text-[#13233D]">
-                Registar Novo Município / Comuna Oficial
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <select
-                  value={catEntity}
-                  onChange={(e) => setCatEntity(e.target.value as 'municipality' | 'commune')}
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  <option value="municipality">Município</option>
-                  <option value="commune">Comuna</option>
-                </select>
-                <select
-                  value={catProvinceId}
-                  onChange={(e) => {
-                    setCatProvinceId(e.target.value as ProvinceId);
-                    setCatMunicipalityId('');
-                  }}
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  {PROVINCES.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {catEntity === 'commune' && (
-                <select
-                  required
-                  value={catMunicipalityId}
-                  onChange={(e) => setCatMunicipalityId(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  <option value="">Seleccionar Município da Província</option>
-                  {catalogProvinceMuns.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  value={catName}
-                  onChange={(e) => setCatName(e.target.value)}
-                  placeholder={catEntity === 'municipality' ? 'Nome do Município' : 'Nome da Comuna'}
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
-                />
-                <input
-                  type="text"
-                  required
-                  value={catDiploma}
-                  onChange={(e) => setCatDiploma(e.target.value)}
-                  placeholder="Diploma / Ref. Legal"
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
-                />
-              </div>
-
-              {catEntity === 'municipality' && (
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={catIsSeat}
-                    onChange={(e) => setCatIsSeat(e.target.checked)}
-                  />
-                  Sede Provincial
-                </label>
-              )}
-
-              <button
-                type="submit"
-                disabled={catalogBusy}
-                className="w-full min-h-[42px] rounded-lg bg-[#13294B] text-xs font-semibold text-white hover:bg-[#1B3966] disabled:opacity-50"
-              >
-                Registar no Catálogo Oficial
-              </button>
-            </form>
-
-            {/* Municípios da província seleccionada */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-[#13233D]">
-                Municípios em {PROVINCE_BY_ID.get(catProvinceId)?.name} ({catalogProvinceMuns.length})
-              </div>
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {catalogProvinceMuns.length === 0 ? (
-                  <div className="p-3 text-xs text-slate-500">Sem municípios nesta província.</div>
-                ) : (
-                  catalogProvinceMuns.map((m) => (
-                    <div key={m.id} className="px-3 py-2 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-medium text-[#13233D]">{m.name}</span>{' '}
-                        <span className="text-slate-500">({m.diplomaReferencia})</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleMunStatus(m)}
-                        className={`px-2 py-0.5 rounded font-medium ${
-                          m.estado === 'Ativo'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {m.estado}
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Histórico de alterações do catálogo */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-[#13233D]">
-                Histórico Imutável do Catálogo ({catalogLogs.length})
-              </div>
-              <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {catalogLogs.length === 0 ? (
-                  <div className="p-3 text-xs text-slate-500">Sem registos de alterações.</div>
-                ) : (
-                  catalogLogs.slice(0, 20).map((log) => (
-                    <div key={log.id} className="px-3 py-2 text-[11px] flex justify-between gap-2">
-                      <span className="text-[#13233D] truncate">{log.resumo}</span>
-                      <span className="font-mono text-slate-400 shrink-0">
-                        {new Date(log.dataHora).toLocaleDateString('pt-AO')}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
           </div>
         </div>
       )}

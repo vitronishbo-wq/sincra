@@ -12,6 +12,7 @@ import {
   type RoleCode,
   type ScopeMode,
   type ScopeType,
+  type SectorCapabilities,
   type Unit,
   type UserStatus,
 } from '../types';
@@ -21,6 +22,7 @@ import {
   defaultScopeForRole,
   getAllowedProvinceIds,
   getAssignableRolesForCreator,
+  isRoleWithinPolicyCeiling,
   isUnitWithinScope,
   resolveTerritorialScope,
 } from '../utils/permissions';
@@ -29,14 +31,33 @@ interface UsersPageProps {
   actor: ActorContext;
   users: AppUser[];
   units: Unit[];
+  capabilities?: SectorCapabilities;
   isOnline: boolean;
   onError: (err: unknown) => void;
 }
 
-export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageProps) {
+export function UsersPage({
+  actor,
+  users,
+  units,
+  capabilities,
+  isOnline,
+  onError,
+}: UsersPageProps) {
   const repos = getRepositories();
   const isAdmin = canManageUsers(actor.role);
-  const assignableRoles = useMemo(() => getAssignableRolesForCreator(actor), [actor]);
+  const assignableRoles = useMemo(() => {
+    const base = getAssignableRolesForCreator(actor);
+    if (!capabilities) return base;
+    if (actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL') return base;
+    return base.filter((r) => isRoleWithinPolicyCeiling(r, capabilities.maxAssignableRole));
+  }, [actor, capabilities]);
+
+  const canManageInSector =
+    isAdmin &&
+    (capabilities ? capabilities.canManageUsersInSector : true) &&
+    assignableRoles.length > 0;
+
   const allowedProvinces = useMemo(() => getAllowedProvinceIds(actor), [actor]);
   const scopedUnits = useMemo(
     () => units.filter((u) => isUnitWithinScope(u, actor)),
@@ -85,7 +106,9 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
   };
 
   const openCreate = () => {
-    const firstRole = assignableRoles[assignableRoles.length > 1 ? 1 : 0] ?? 'OPERADOR';
+    if (!canManageInSector) return;
+    const firstRole =
+      (assignableRoles.includes('OPERADOR') ? 'OPERADOR' : assignableRoles[0]) ?? 'OPERADOR';
     const firstUnitId = scopedUnits[0]?.id ?? actor.unidadeId;
     setEditing(null);
     setNome('');
@@ -98,6 +121,7 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
   };
 
   const openEdit = (u: AppUser) => {
+    if (!canManageInSector) return;
     const check = canAdminModifyUser(actor.uid, u.uid, actor.role);
     if (!check.allowed) {
       onError(check.reason ?? 'Operação bloqueada.');
@@ -129,6 +153,7 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!canManageInSector) return;
     if (!isOnline) {
       onError('Provisionamento de utilizadores requer ligação online.');
       return;
@@ -194,12 +219,16 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
             Gestão Territorial de Utilizadores
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            {actor.isLegacyCompat && actor.scopeMode === 'EXACT'
-              ? 'Conta legada restrita à unidade original (EXACT). Atribuição territorial aguarda revisão do Administrador Nacional.'
-              : `O seu perfil (${ROLE_LABELS[actor.role]}) apenas pode atribuir perfis e âmbitos iguais ou inferiores à sua competência.`}
+            {capabilities && !capabilities.canManageUsersInSector
+              ? capabilities.isLockdown
+                ? 'Provisionamento suspenso: sector sob Lockdown de emergência.'
+                : 'Em Nível 1 (Contenção), o provisionamento local de contas encontra-se suspenso.'
+              : actor.isLegacyCompat && actor.scopeMode === 'EXACT'
+                ? 'Conta legada restrita à unidade original (EXACT). Atribuição territorial aguarda revisão do Administrador Nacional.'
+                : `O seu perfil (${ROLE_LABELS[actor.role]}) apenas pode atribuir perfis até ao tecto da política do sector (${ROLE_LABELS[capabilities?.maxAssignableRole ?? 'ADMIN_PROVINCIAL']}).`}
           </div>
         </div>
-        {assignableRoles.length > 0 && (
+        {canManageInSector && (
           <button
             type="button"
             disabled={!isOnline}
@@ -263,7 +292,7 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
                   <td className="py-3 px-4 whitespace-nowrap text-right">
                     {isSelf ? (
                       <span className="text-xs text-slate-400">Sessão Actual</span>
-                    ) : (
+                    ) : canManageInSector ? (
                       <button
                         type="button"
                         disabled={!isOnline}
@@ -272,6 +301,8 @@ export function UsersPage({ actor, users, units, isOnline, onError }: UsersPageP
                       >
                         Editar
                       </button>
+                    ) : (
+                      <span className="text-xs text-slate-400">Só-leitura</span>
                     )}
                   </td>
                 </tr>

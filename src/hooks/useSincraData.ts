@@ -1,5 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatReadableSyncError } from '../services/firebase/errors';
+import {
+  CONTINGENCY_UPDATED_EVENT,
+  dismissAnalyzedContingencyEntry,
+  markContingencyRejected,
+  preservePendingMovementsToContingency,
+  readContingencyQueue,
+  removeSyncedContingencyEntry,
+  type ContingencyEntry,
+} from '../services/offline/contingencyQueue';
 import { getRepositories } from '../services/repositories';
 import type {
   ActorContext,
@@ -13,6 +22,9 @@ import type {
   Personnel,
   PiiRecord,
   RepositoryScope,
+  SectorCapabilities,
+  SecurityIncident,
+  SecurityPolicy,
   TerritorialCatalogLog,
   Unit,
 } from '../types';
@@ -22,7 +34,11 @@ import {
   projectAuditLogForActor,
   projectMovementForActor,
 } from '../utils/masking';
-import { canManageTerritorialCatalog, canManageUsers } from '../utils/permissions';
+import {
+  canManageTerritorialCatalog,
+  canManageUsers,
+  evaluateEffectiveCapabilities,
+} from '../utils/permissions';
 import { useOnlineStatus } from './useOnlineStatus';
 
 export interface SincraDataState {
@@ -30,6 +46,9 @@ export interface SincraDataState {
   municipalities: Municipality[];
   communes: Commune[];
   catalogLogs: TerritorialCatalogLog[];
+  securityPolicies: SecurityPolicy[];
+  incidents: SecurityIncident[];
+  sectorCapabilities: SectorCapabilities;
   personnel: Personnel[];
   users: AppUser[];
   assets: Asset[];
@@ -42,9 +61,14 @@ export interface SincraDataState {
   isOnline: boolean;
   pendingWritesCount: number;
   networkSyncState: NetworkSyncState;
+  contingencyEntries: ContingencyEntry[];
+  dismissContingencyEntry: (id: string) => void;
 }
 
-export function useSincraData(actor: ActorContext | null): SincraDataState {
+export function useSincraData(
+  actor: ActorContext | null,
+  mode: 'operational' | 'central' = 'operational'
+): SincraDataState {
   const repos = getRepositories();
   const isOnline = useOnlineStatus();
 
@@ -52,16 +76,22 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [communes, setCommunes] = useState<Commune[]>([]);
   const [catalogLogs, setCatalogLogs] = useState<TerritorialCatalogLog[]>([]);
+  const [securityPolicies, setSecurityPolicies] = useState<SecurityPolicy[]>([]);
+  const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [rawAssets, setRawAssets] = useState<Asset[]>([]);
   const [rawMovements, setRawMovements] = useState<Movement[]>([]);
   const [rawAuditLogs, setRawAuditLogs] = useState<AuditLog[]>([]);
   const [piiRecords, setPiiRecords] = useState<PiiRecord[]>([]);
+  const [contingencyEntries, setContingencyEntries] = useState<ContingencyEntry[]>(() =>
+    actor ? readContingencyQueue(actor.uid) : []
+  );
   const [loading, setLoading] = useState(Boolean(actor));
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const prevPendingAssetIdsRef = useRef<Set<string>>(new Set());
+  const prevPendingMovementsRef = useRef<Map<string, Movement>>(new Map());
 
   useEffect(() => {
     if (!actor) {
@@ -69,14 +99,25 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
       setMunicipalities([]);
       setCommunes([]);
       setCatalogLogs([]);
+      setSecurityPolicies([]);
+      setIncidents([]);
       setPersonnel([]);
       setUsers([]);
       setRawAssets([]);
       setRawMovements([]);
       setRawAuditLogs([]);
       setPiiRecords([]);
+      setContingencyEntries([]);
+      prevPendingAssetIdsRef.current.clear();
+      prevPendingMovementsRef.current.clear();
       setLoading(false);
       return;
+    }
+    setContingencyEntries(readContingencyQueue(actor.uid));
+    const refreshQueue = () => setContingencyEntries(readContingencyQueue(actor.uid));
+    if (typeof window !== 'undefined') {
+      window.addEventListener(CONTINGENCY_UPDATED_EVENT, refreshQueue);
+      window.addEventListener('storage', refreshQueue);
     }
 
     setLoading(true);
@@ -121,6 +162,20 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     );
 
     unsubs.push(
+      repos.policies.subscribeAll({
+        onData: setSecurityPolicies,
+        onError: handleSubError,
+      })
+    );
+
+    unsubs.push(
+      repos.incidents.subscribe(scope, {
+        onData: setIncidents,
+        onError: handleSubError,
+      })
+    );
+
+    unsubs.push(
       repos.catalog.subscribeMunicipalities({
         onData: setMunicipalities,
         onError: handleSubError,
@@ -134,7 +189,7 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
       })
     );
 
-    if (canManageTerritorialCatalog(actor)) {
+    if (mode === 'central' && canManageTerritorialCatalog(actor)) {
       unsubs.push(
         repos.catalog.subscribeLogs({
           onData: setCatalogLogs,
@@ -206,8 +261,27 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
 
     return () => {
       unsubs.forEach((u) => u());
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(CONTINGENCY_UPDATED_EVENT, refreshQueue);
+        window.removeEventListener('storage', refreshQueue);
+      }
     };
-  }, [actor, repos]);
+  }, [actor, mode, repos]);
+
+  const actorUnit = useMemo(() => {
+    if (!actor) return null;
+    const targetId = actor.scopeUnitId ?? actor.unidadeId;
+    return units.find((u) => u.id === targetId) ?? null;
+  }, [actor, units]);
+
+  const sectorCapabilities = useMemo(() => {
+    return evaluateEffectiveCapabilities(
+      actor,
+      actorUnit ?? (actor ? { unitId: actor.unidadeId, provinceId: actor.provinceIds[0] ?? null } : null),
+      securityPolicies,
+      { centralCommandBypass: mode === 'central' }
+    );
+  }, [actor, actorUnit, mode, securityPolicies]);
 
   const piiByEntityKey = useMemo(() => {
     const map = new Map<string, PiiRecord>();
@@ -219,18 +293,24 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
 
   const assets = useMemo(() => {
     if (!actor) return rawAssets;
-    return rawAssets.map((a) => projectAssetForActor(a, actor.role, piiByEntityKey));
-  }, [actor, piiByEntityKey, rawAssets]);
+    return rawAssets.map((a) =>
+      projectAssetForActor(a, actor.role, piiByEntityKey, sectorCapabilities.canViewPii)
+    );
+  }, [actor, piiByEntityKey, rawAssets, sectorCapabilities.canViewPii]);
 
   const movements = useMemo(() => {
     if (!actor) return rawMovements;
-    return rawMovements.map((m) => projectMovementForActor(m, actor.role, piiByEntityKey));
-  }, [actor, piiByEntityKey, rawMovements]);
+    return rawMovements.map((m) =>
+      projectMovementForActor(m, actor.role, piiByEntityKey, sectorCapabilities.canViewPii)
+    );
+  }, [actor, piiByEntityKey, rawMovements, sectorCapabilities.canViewPii]);
 
   const auditLogs = useMemo(() => {
     if (!actor) return rawAuditLogs;
-    return rawAuditLogs.map((l) => projectAuditLogForActor(l, actor.role, piiByEntityKey));
-  }, [actor, piiByEntityKey, rawAuditLogs]);
+    return rawAuditLogs.map((l) =>
+      projectAuditLogForActor(l, actor.role, piiByEntityKey, sectorCapabilities.canViewPii)
+    );
+  }, [actor, piiByEntityKey, rawAuditLogs, sectorCapabilities.canViewPii]);
 
   const pendingWritesCount = useMemo(() => {
     const countPending = <T extends { syncMeta?: { hasPendingWrites: boolean } }>(list: T[]) =>
@@ -240,13 +320,26 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
       countPending(units) +
       countPending(municipalities) +
       countPending(communes) +
+      countPending(securityPolicies) +
+      countPending(incidents) +
       countPending(personnel) +
       countPending(users) +
       countPending(assets) +
       countPending(movements) +
       countPending(auditLogs)
     );
-  }, [assets, auditLogs, communes, movements, municipalities, personnel, units, users]);
+  }, [
+    assets,
+    auditLogs,
+    communes,
+    incidents,
+    movements,
+    municipalities,
+    personnel,
+    securityPolicies,
+    units,
+    users,
+  ]);
 
   // Revalida no servidor os bens que acabaram de sair da fila pendente ao sincronizar
   useEffect(() => {
@@ -274,6 +367,89 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     }
   }, [actor, assets, isOnline, repos]);
 
+  // Reconcilia movimentações pendentes com a fila de contingência isolada por UID
+  // e detecta rollback automático do SDK após rejeição por Lockdown/Política na reconexão (inclusive após reinício do browser)
+  useEffect(() => {
+    if (!actor) return;
+
+    const currentPending = new Map<string, Movement>();
+    const rawById = new Map<string, Movement>();
+    let hasServerSnapshot = false;
+    for (const m of rawMovements) {
+      rawById.set(m.id, m);
+      if (!m.syncMeta.fromCache) {
+        hasServerSnapshot = true;
+      }
+      if (m.registadoPorUid === actor.uid && m.syncMeta.hasPendingWrites) {
+        currentPending.set(m.id, m);
+      }
+    }
+
+    if (currentPending.size > 0) {
+      preservePendingMovementsToContingency(actor.uid, Array.from(currentPending.values()));
+    }
+
+    prevPendingMovementsRef.current.forEach((prevMov, movId) => {
+      if (currentPending.has(movId)) return;
+      const nowInRaw = rawById.get(movId);
+      if (nowInRaw && !nowInRaw.syncMeta.hasPendingWrites) {
+        removeSyncedContingencyEntry(actor.uid, movId);
+      } else if (!nowInRaw && isOnline) {
+        const status = sectorCapabilities.isLockdown ? 'REJECTED_LOCKDOWN' : 'REJECTED_POLICY';
+        const reason = sectorCapabilities.isLockdown
+          ? `Movimento ${prevMov.bemNumeroSerie} rejeitado após activação de Lockdown (${sectorCapabilities.lockdownReason}).`
+          : `Movimento ${prevMov.bemNumeroSerie} rejeitado pela política do sector na reconexão.`;
+        markContingencyRejected(actor.uid, movId, status, reason);
+        setSyncError(reason);
+      }
+    });
+
+    // Reconciliação pós-reinício: entradas preservadas antes do fecho do navegador
+    if (!loading && isOnline && hasServerSnapshot) {
+      const storedEntries = readContingencyQueue(actor.uid);
+      const nowMs = Date.now();
+      for (const entry of storedEntries) {
+        if (entry.lockedForAutoReplay) continue;
+        const nowInRaw = rawById.get(entry.id);
+        if (nowInRaw && !nowInRaw.syncMeta.hasPendingWrites) {
+          removeSyncedContingencyEntry(actor.uid, entry.id);
+          continue;
+        }
+        const entryAgeMs = nowMs - Date.parse(entry.timestamp);
+        const isPreExistingOfflineEntry =
+          entry.status === 'PRESERVED_UNSYNCED' ||
+          (!Number.isNaN(entryAgeMs) && entryAgeMs > 10_000);
+        if (!nowInRaw && !currentPending.has(entry.id) && isPreExistingOfflineEntry) {
+          const status = sectorCapabilities.isLockdown ? 'REJECTED_LOCKDOWN' : 'REJECTED_POLICY';
+          const reason = sectorCapabilities.isLockdown
+            ? `Movimento ${entry.payload.bemNumeroSerie} rejeitado após activação de Lockdown (${sectorCapabilities.lockdownReason}).`
+            : `Movimento ${entry.payload.bemNumeroSerie} rejeitado pelo servidor após reconexão.`;
+          markContingencyRejected(actor.uid, entry.id, status, reason);
+          setSyncError(reason);
+        }
+      }
+    }
+
+    prevPendingMovementsRef.current = currentPending;
+    setContingencyEntries(readContingencyQueue(actor.uid));
+  }, [
+    actor,
+    isOnline,
+    loading,
+    rawMovements,
+    sectorCapabilities.isLockdown,
+    sectorCapabilities.lockdownReason,
+  ]);
+
+  const dismissContingencyEntry = useCallback(
+    (id: string) => {
+      if (!actor) return;
+      dismissAnalyzedContingencyEntry(actor.uid, id);
+      setContingencyEntries(readContingencyQueue(actor.uid));
+    },
+    [actor]
+  );
+
   const networkSyncState: NetworkSyncState = useMemo(() => {
     if (!isOnline) return 'Offline';
     if (pendingWritesCount > 0) return 'Sincronização Pendente';
@@ -285,6 +461,9 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     municipalities,
     communes,
     catalogLogs,
+    securityPolicies,
+    incidents,
+    sectorCapabilities,
     personnel,
     users,
     assets,
@@ -297,5 +476,7 @@ export function useSincraData(actor: ActorContext | null): SincraDataState {
     isOnline,
     pendingWritesCount,
     networkSyncState,
+    contingencyEntries,
+    dismissContingencyEntry,
   };
 }

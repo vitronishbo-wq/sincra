@@ -80,7 +80,7 @@ export function formatReadableSyncError(error: unknown): string {
       return 'Permissão negada pelo servidor. Verifique o perfil e unidade autorizada.';
     }
     if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password') || raw.includes('auth/user-not-found')) {
-      return 'Credenciais inválidas ou conta inexistente. No primeiro acesso, utilize "Setup Inicial (1.º Admin)".';
+      return 'Credenciais inválidas ou conta inexistente. Verifique o email e a palavra-passe institucionais.';
     }
     if (raw.includes('auth/operation-not-allowed')) {
       return 'Método Email/Password desativado na Consola Firebase (Authentication → Sign-in method).';

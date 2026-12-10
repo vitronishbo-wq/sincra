@@ -12,6 +12,36 @@ import {
 } from '../data/angolaGeography';
 import { MOCK_TERRITORIAL_UNITS } from '../data/mockSincraData';
 import { mapUnitData } from '../services/repositories/firestore/mappers';
+import { mapPolicyDoc } from '../services/repositories/firestore/securityPolicyRepository';
+import {
+  clearSincraBrowserStorageCaches,
+  executeSessionIsolationPipeline,
+} from '../services/firebase/sessionIsolation';
+import {
+  canSwitchAccountInBrowser,
+  markIsolationCompleted,
+  markIsolationStarted,
+  markTabSessionActive,
+  releaseTabSession,
+} from '../services/firebase/tabCoordination';
+import {
+  CONTINGENCY_KEY_PREFIX,
+  dismissAnalyzedContingencyEntry,
+  enqueueContingencyEntry,
+  hasPendingContingencyForUid,
+  inspectTerminalContingencySummary,
+  markContingencyRejected,
+  preservePendingMovementsToContingency,
+  readContingencyQueue,
+  removeSyncedContingencyEntry,
+} from '../services/offline/contingencyQueue';
+import {
+  clearSentinelLockState,
+  configureAndLockSentinel,
+  readSentinelLockState,
+  validateShiftPinFormat,
+  verifySentinelPin,
+} from '../services/auth/sentinelPin';
 import {
   ANGOLA_PROVINCES,
   type ActorContext,
@@ -21,6 +51,7 @@ import {
   type Movement,
   type Personnel,
   type PiiRecord,
+  type SecurityPolicy,
   type SyncMetadata,
   type Unit,
 } from '../types';
@@ -51,9 +82,12 @@ import {
   canTransitionAssetStatus,
   canWriteInventory,
   computeUnitAncestorIds,
+  evaluateEffectiveCapabilities,
   getAssignableRolesForCreator,
   isCriticalMovementBlockedOffline,
+  isRoleWithinPolicyCeiling,
   isUnitWithinScope,
+  resolveEffectiveSectorPolicy,
   resolveResultingAssetStatus,
   resolveTerritorialScope,
   validateUserScopeAssignment,
@@ -375,14 +409,44 @@ describe('SINCRA — Movimentações (Origem+Destino) e Isolamento Documental PI
       provinceIds: ['luanda'],
     });
 
-    // Transferência dentro de Luanda -> permitida
+    const explicitTransferPolicies: SecurityPolicy[] = [
+      makePolicy({
+        id: 'prov_luanda',
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        level: 3,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+      }),
+    ];
+
+    // Transferência dentro de Luanda com política explícita Nível 3 -> permitida
+    expect(
+      canRegisterMovement(
+        provAdmin,
+        'Transferência',
+        true,
+        SAMPLE_UNITS[1],
+        SAMPLE_UNITS[2],
+        explicitTransferPolicies
+      ).allowed
+    ).toBe(true);
+
+    // Transferência dentro de Luanda sem política explícita -> bloqueada (fail-closed)
     expect(
       canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2]).allowed
-    ).toBe(true);
+    ).toBe(false);
 
     // Transferência de Luanda para Icolo e Bengo -> bloqueada para ADMIN_PROVINCIAL de Luanda
     expect(
-      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[3]).allowed
+      canRegisterMovement(
+        provAdmin,
+        'Transferência',
+        true,
+        SAMPLE_UNITS[1],
+        SAMPLE_UNITS[3],
+        explicitTransferPolicies
+      ).allowed
     ).toBe(false);
 
     expect(isCriticalMovementBlockedOffline('Transferência', false)).toBe(true);
@@ -693,3 +757,905 @@ describe('SINCRA — Compatibilidade Retroativa com Registos Legados', () => {
     );
   });
 });
+
+function makePolicy(overrides: Partial<SecurityPolicy>): SecurityPolicy {
+  return {
+    id: 'prov_luanda',
+    targetType: 'PROVINCE',
+    targetId: 'luanda',
+    targetName: 'Luanda',
+    provinceId: 'luanda',
+    level: 2,
+    lockdown: false,
+    lockdownReason: '',
+    allowOfflineMovements: false,
+    allowCrossUnitTransfers: false,
+    allowCsvExport: false,
+    allowPiiView: true,
+    requireDualCheckAbate: true,
+    maxAssignableRole: 'ADMIN_MUNICIPAL',
+    updatedByUid: 'admin-nac',
+    updatedByNome: 'Admin Central',
+    lastAuditLogId: 'log-pol-1',
+    createdAt: '2026-03-01T00:00:00Z',
+    updatedAt: '2026-03-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+    ...overrides,
+  };
+}
+
+describe('SINCRA — Isolamento Explícito de Sessão (Pipeline & Storage)', () => {
+  it('executa a ordem exacta (flush online -> signOut -> terminate -> clearPersistence -> deleteApp -> cache)', async () => {
+    const steps: string[] = [];
+    const resOnline = await executeSessionIsolationPipeline({
+      isOnline: true,
+      waitForPendingWrites: async () => {
+        steps.push('flush');
+      },
+      signOutAuth: async () => {
+        steps.push('signOut');
+      },
+      terminateFirestore: async () => {
+        steps.push('terminate');
+      },
+      clearFirestorePersistence: async () => {
+        steps.push('clearPersistence');
+      },
+      deleteFirebaseApp: async () => {
+        steps.push('deleteApp');
+      },
+      clearResidualBrowserCaches: () => {
+        steps.push('clearCache');
+      },
+    });
+
+    expect(steps).toEqual([
+      'flush',
+      'signOut',
+      'terminate',
+      'clearPersistence',
+      'deleteApp',
+      'clearCache',
+    ]);
+    expect(resOnline.flushedPendingWrites).toBe(true);
+    expect(resOnline.clearedLocalPersistence).toBe(true);
+
+    // Offline nunca tenta flush nem apaga IndexedDB silenciosamente
+    const offlineSteps: string[] = [];
+    const resOffline = await executeSessionIsolationPipeline({
+      isOnline: false,
+      waitForPendingWrites: async () => {
+        offlineSteps.push('flush');
+      },
+      signOutAuth: async () => {
+        offlineSteps.push('signOut');
+      },
+      terminateFirestore: async () => {
+        offlineSteps.push('terminate');
+      },
+      clearFirestorePersistence: async () => {
+        offlineSteps.push('clearPersistence');
+      },
+      deleteFirebaseApp: async () => {
+        offlineSteps.push('deleteApp');
+      },
+      clearResidualBrowserCaches: () => {
+        offlineSteps.push('clearCache');
+      },
+    });
+
+    expect(offlineSteps).toEqual([
+      'signOut',
+      'terminate',
+      'deleteApp',
+      'clearCache',
+    ]);
+    expect(resOffline.flushedPendingWrites).toBe(false);
+    expect(resOffline.clearedLocalPersistence).toBe(false);
+    expect(resOffline.abortedReason).toBe('OFFLINE_PENDING_WRITES');
+  });
+
+  it('limpa apenas chaves sincra_* do localStorage e sessionStorage sem destruir outras', () => {
+    const createMockStorage = (initial: Record<string, string>): Storage => {
+      const data = new Map<string, string>(Object.entries(initial));
+      return {
+        get length() {
+          return data.size;
+        },
+        clear: () => data.clear(),
+        getItem: (k: string) => data.get(k) ?? null,
+        key: (i: number) => Array.from(data.keys())[i] ?? null,
+        removeItem: (k: string) => {
+          data.delete(k);
+        },
+        setItem: (k: string, v: string) => {
+          data.set(k, v);
+        },
+      };
+    };
+
+    const local = createMockStorage({
+      sincra_last_route: 'dashboard',
+      SINCRA_CACHE: '1',
+      firebase_keep: 'ok',
+    });
+    const session = createMockStorage({
+      sincra_temp_unit: 'u1',
+      unrelated_key: 'keep',
+    });
+
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: local, sessionStorage: session },
+      configurable: true,
+    });
+
+    try {
+      clearSincraBrowserStorageCaches();
+      expect(local.getItem('sincra_last_route')).toBeNull();
+      expect(local.getItem('SINCRA_CACHE')).toBeNull();
+      expect(local.getItem('firebase_keep')).toBe('ok');
+      expect(session.getItem('sincra_temp_unit')).toBeNull();
+      expect(session.getItem('unrelated_key')).toBe('keep');
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+      });
+    }
+  });
+});
+
+describe('SINCRA — Políticas Dinâmicas de Segurança (Níveis 1–4 e Lockdown)', () => {
+  const provAdmin = makeActor({
+    role: 'ADMIN_PROVINCIAL',
+    scopeType: 'PROVINCE',
+    scopeMode: 'SUBTREE',
+    unidadeId: 'unit-luanda',
+    scopeUnitId: 'unit-luanda',
+    provinceIds: ['luanda'],
+  });
+  const opCazenga = makeActor({
+    role: 'OPERADOR',
+    scopeType: 'UNIT',
+    scopeMode: 'EXACT',
+    unidadeId: 'unit-cazenga',
+    scopeUnitId: 'unit-cazenga',
+    provinceIds: ['luanda'],
+  });
+  const audProv = makeActor({
+    role: 'AUDITOR_PROVINCIAL',
+    scopeType: 'PROVINCE',
+    scopeMode: 'SUBTREE',
+    unidadeId: 'unit-luanda',
+    scopeUnitId: 'unit-luanda',
+    provinceIds: ['luanda'],
+  });
+
+  it('nunca permite que o nível de segurança eleve o perfil base do utilizador', () => {
+    const level4 = [
+      makePolicy({
+        id: 'unit_unit-cazenga',
+        targetType: 'UNIT',
+        targetId: 'unit-cazenga',
+        level: 4,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        maxAssignableRole: 'ADMIN_PROVINCIAL',
+      }),
+    ];
+
+    const opCaps = evaluateEffectiveCapabilities(opCazenga, SAMPLE_UNITS[2], level4);
+    expect(opCaps.effectiveLevel).toBe(4);
+    expect(opCaps.canRegisterMovementTypes.Abate).toBe(false);
+    expect(opCaps.canManageUnitsInSector).toBe(false);
+    expect(opCaps.canManageUsersInSector).toBe(false);
+
+    const audCaps = evaluateEffectiveCapabilities(audProv, SAMPLE_UNITS[1], level4);
+    expect(audCaps.canCreateAssets).toBe(false);
+    expect(audCaps.canEditAssets).toBe(false);
+    expect(audCaps.canManagePersonnel).toBe(false);
+    expect(audCaps.canViewPii).toBe(false);
+    expect(audCaps.canRegisterMovementTypes.Entrada).toBe(false);
+    expect(audCaps.canRegisterMovementTypes.Devolução).toBe(false);
+  });
+
+  it('aplica precedência Unidade > Província e Lockdown congela toda a operação operacional', () => {
+    const provLevel3 = makePolicy({
+      id: 'prov_luanda',
+      targetType: 'PROVINCE',
+      targetId: 'luanda',
+      level: 3,
+      allowCrossUnitTransfers: true,
+      allowCsvExport: true,
+      lockdown: false,
+    });
+    const unitLockdown = makePolicy({
+      id: 'unit_unit-cazenga',
+      targetType: 'UNIT',
+      targetId: 'unit-cazenga',
+      level: 1,
+      lockdown: true,
+      lockdownReason: 'Extravio grave de armamento em investigação',
+    });
+
+    const resolved = resolveEffectiveSectorPolicy([provLevel3, unitLockdown], SAMPLE_UNITS[2]);
+    expect(resolved.effectivePolicy?.id).toBe('unit_unit-cazenga');
+    expect(resolved.isLockdown).toBe(true);
+
+    const lockedCaps = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[2], [provLevel3, unitLockdown]);
+    expect(lockedCaps.isLockdown).toBe(true);
+    expect(lockedCaps.canCreateAssets).toBe(false);
+    expect(lockedCaps.canEditAssets).toBe(false);
+    expect(lockedCaps.canManageUnitsInSector).toBe(false);
+    expect(lockedCaps.canExportCsv).toBe(false);
+    expect(lockedCaps.canViewPii).toBe(false);
+    expect(lockedCaps.canRegisterMovementTypes.Devolução).toBe(false);
+    expect(lockedCaps.canRegisterMovementTypes.Entrada).toBe(false);
+
+    expect(
+      canRegisterMovement(provAdmin, 'Devolução', true, SAMPLE_UNITS[2], SAMPLE_UNITS[2], [
+        provLevel3,
+        unitLockdown,
+      ]).allowed
+    ).toBe(false);
+
+    // Painel Central (ADMIN_NACIONAL com bypass explícito) mantém autoridade para levantar lockdown
+    const nacAdmin = makeActor({ role: 'ADMIN_NACIONAL', scopeType: 'NATIONAL', scopeMode: 'NATIONAL' });
+    const centralCaps = evaluateEffectiveCapabilities(
+      nacAdmin,
+      SAMPLE_UNITS[2],
+      [provLevel3, unitLockdown],
+      { centralCommandBypass: true }
+    );
+    expect(centralCaps.canManageUnitsInSector).toBe(true);
+    expect(centralCaps.canRegisterMovementTypes.Abate).toBe(true);
+  });
+
+  it('enforce Nível 1 (Contenção), Nível 2 (Operacional), Nível 3 (Transferências/CSV) e Nível 4 (Abate)', () => {
+    const level1 = [makePolicy({ level: 1, allowCrossUnitTransfers: false, allowCsvExport: false, allowPiiView: false })];
+    const caps1 = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], level1);
+    expect(caps1.canRegisterMovementTypes.Devolução).toBe(true);
+    expect(caps1.canRegisterMovementTypes.Manutenção).toBe(true);
+    expect(caps1.canRegisterMovementTypes.Entrada).toBe(false);
+    expect(caps1.canRegisterMovementTypes.Atribuição).toBe(false);
+    expect(caps1.canRegisterMovementTypes.Transferência).toBe(false);
+    expect(caps1.canRegisterMovementTypes.Abate).toBe(false);
+    expect(caps1.canCreateAssets).toBe(false);
+    expect(caps1.canExportCsv).toBe(false);
+    expect(caps1.canViewPii).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Entrada', true, SAMPLE_UNITS[1], SAMPLE_UNITS[1], level1).allowed
+    ).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Devolução', true, SAMPLE_UNITS[1], SAMPLE_UNITS[1], level1).allowed
+    ).toBe(true);
+
+    const level2 = [makePolicy({ level: 2, allowCrossUnitTransfers: false, allowCsvExport: false })];
+    const caps2 = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], level2);
+    expect(caps2.canRegisterMovementTypes.Entrada).toBe(true);
+    expect(caps2.canRegisterMovementTypes.Atribuição).toBe(true);
+    expect(caps2.canRegisterMovementTypes.Transferência).toBe(false);
+    expect(caps2.canRegisterMovementTypes.Abate).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], level2)
+        .allowed
+    ).toBe(false);
+
+    const level3 = [makePolicy({ level: 3, allowCrossUnitTransfers: true, allowCsvExport: true })];
+    const caps3 = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], level3);
+    expect(caps3.canRegisterMovementTypes.Transferência).toBe(true);
+    expect(caps3.canExportCsv).toBe(true);
+    expect(caps3.canRegisterMovementTypes.Abate).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], level3)
+        .allowed
+    ).toBe(true);
+
+    const level4 = [
+      makePolicy({ level: 4, allowCrossUnitTransfers: true, allowCsvExport: true, requireDualCheckAbate: true }),
+    ];
+    const caps4 = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], level4);
+    expect(caps4.canRegisterMovementTypes.Abate).toBe(true);
+    expect(caps4.requireDualCheckAbate).toBe(true);
+    expect(isRoleWithinPolicyCeiling('ADMIN_PROVINCIAL', 'ADMIN_MUNICIPAL')).toBe(false);
+    expect(isRoleWithinPolicyCeiling('OPERADOR', 'ADMIN_MUNICIPAL')).toBe(true);
+  });
+});
+
+describe('SINCRA — Auditoria: Correcções Fail-Closed, Sessão, Multi-Aba e Fila de Contingência', () => {
+  const createMockStorage = (initial: Record<string, string> = {}): Storage => {
+    const data = new Map<string, string>(Object.entries(initial));
+    return {
+      get length() {
+        return data.size;
+      },
+      clear: () => data.clear(),
+      getItem: (k: string) => data.get(k) ?? null,
+      key: (i: number) => Array.from(data.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        data.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        data.set(k, v);
+      },
+    };
+  };
+
+  it('Cenários 8–11: preserva IndexedDB e aborta troca ao Painel Central em timeout, erro, offline e conta bloqueada com pendentes', async () => {
+    // Cenário 8: Timeout em waitForPendingWrites com abortBeforeSignOutOnSyncFailure=true bloqueia Painel Central e NÃO limpa IndexedDB
+    let clearedOnTimeout = false;
+    let signedOutOnTimeout = false;
+    const resTimeout = await executeSessionIsolationPipeline(
+      {
+        isOnline: true,
+        waitForPendingWrites: () => new Promise<void>(() => {}),
+        signOutAuth: async () => {
+          signedOutOnTimeout = true;
+        },
+        terminateFirestore: async () => {},
+        clearFirestorePersistence: async () => {
+          clearedOnTimeout = true;
+        },
+        deleteFirebaseApp: async () => {},
+        clearResidualBrowserCaches: () => {},
+      },
+      { timeoutMs: 15, abortBeforeSignOutOnSyncFailure: true }
+    );
+    expect(resTimeout.flushedPendingWrites).toBe(false);
+    expect(resTimeout.abortedBeforeSignOut).toBe(true);
+    expect(resTimeout.abortedReason).toBe('SYNC_FAILED_OR_TIMEOUT');
+    expect(signedOutOnTimeout).toBe(false);
+    expect(clearedOnTimeout).toBe(false);
+    expect(resTimeout.clearedLocalPersistence).toBe(false);
+
+    // Cenário 9: Erro explícito de sincronização NÃO limpa IndexedDB (mesmo no signOut)
+    let clearedOnErr = false;
+    const resFlushErr = await executeSessionIsolationPipeline({
+      isOnline: true,
+      waitForPendingWrites: async () => {
+        throw new Error('network error');
+      },
+      signOutAuth: async () => {},
+      terminateFirestore: async () => {},
+      clearFirestorePersistence: async () => {
+        clearedOnErr = true;
+      },
+      deleteFirebaseApp: async () => {},
+      clearResidualBrowserCaches: () => {},
+    });
+    expect(resFlushErr.flushedPendingWrites).toBe(false);
+    expect(resFlushErr.clearedLocalPersistence).toBe(false);
+    expect(resFlushErr.abortedReason).toBe('SYNC_FAILED_OR_TIMEOUT');
+    expect(clearedOnErr).toBe(false);
+
+    // Cenário 10: Logout offline salta flush, NÃO apaga IndexedDB e sinaliza OFFLINE_PENDING_WRITES
+    let flushCalledOffline = false;
+    let clearedOffline = false;
+    const resOfflineLogout = await executeSessionIsolationPipeline(
+      {
+        isOnline: false,
+        waitForPendingWrites: async () => {
+          flushCalledOffline = true;
+        },
+        signOutAuth: async () => {},
+        terminateFirestore: async () => {},
+        clearFirestorePersistence: async () => {
+          clearedOffline = true;
+        },
+        deleteFirebaseApp: async () => {},
+        clearResidualBrowserCaches: () => {},
+      },
+      { flushPendingOnline: true, hasPendingWrites: true }
+    );
+    expect(flushCalledOffline).toBe(false);
+    expect(clearedOffline).toBe(false);
+    expect(resOfflineLogout.clearedLocalPersistence).toBe(false);
+    expect(resOfflineLogout.abortedReason).toBe('OFFLINE_PENDING_WRITES');
+
+    // Cenário 11: Conta bloqueada com pendentes locais preserva IndexedDB sem limpeza silenciosa
+    let clearedOnBlockedWithPending = false;
+    const resBlockedPending = await executeSessionIsolationPipeline(
+      {
+        isOnline: true,
+        waitForPendingWrites: async () => {},
+        signOutAuth: async () => {},
+        terminateFirestore: async () => {},
+        clearFirestorePersistence: async () => {
+          clearedOnBlockedWithPending = true;
+        },
+        deleteFirebaseApp: async () => {},
+        clearResidualBrowserCaches: () => {},
+      },
+      { flushPendingOnline: false, hasPendingWrites: true, allowPurgeWithoutFlush: false }
+    );
+    expect(resBlockedPending.clearedLocalPersistence).toBe(false);
+    expect(resBlockedPending.abortedReason).toBe('OFFLINE_PENDING_WRITES');
+    expect(clearedOnBlockedWithPending).toBe(false);
+
+    // Multi-aba impede clearIndexedDbPersistence -> clearedLocalPersistence=false sem bloquear deleteApp
+    let appDeletedOnLock = false;
+    const resMultiTabLock = await executeSessionIsolationPipeline({
+      isOnline: true,
+      waitForPendingWrites: async () => {},
+      signOutAuth: async () => {},
+      terminateFirestore: async () => {},
+      clearFirestorePersistence: async () => {
+        throw new Error('failed-precondition: another tab active');
+      },
+      deleteFirebaseApp: async () => {
+        appDeletedOnLock = true;
+      },
+      clearResidualBrowserCaches: () => {},
+    });
+    expect(resMultiTabLock.flushedPendingWrites).toBe(true);
+    expect(resMultiTabLock.clearedLocalPersistence).toBe(false);
+    expect(resMultiTabLock.abortedReason).toBe('MULTI_TAB_PERSISTENCE_LOCKED');
+    expect(appDeletedOnLock).toBe(true);
+  });
+
+  it('Cenários 1–7: aplica fail-closed em política ausente/corrompida, dupla verificação Abate e transferências simétricas', () => {
+    const provAdmin = makeActor({
+      role: 'ADMIN_PROVINCIAL',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      unidadeId: 'unit-luanda',
+      scopeUnitId: 'unit-luanda',
+      provinceIds: ['luanda'],
+    });
+    const nacAdmin = makeActor({
+      role: 'ADMIN_NACIONAL',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      unidadeId: 'unit-nac',
+      scopeUnitId: 'unit-nac',
+      provinceIds: ['luanda'],
+    });
+
+    // Cenários 1–3: Política ausente bloqueia Transferência, Abate e exportação CSV (permite apenas operações locais de Nível 2)
+    const defaultCaps = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], []);
+    expect(defaultCaps.isDefaultPolicy).toBe(true);
+    expect(defaultCaps.effectiveLevel).toBe(2);
+    expect(defaultCaps.canRegisterMovementTypes.Entrada).toBe(true);
+    expect(defaultCaps.canRegisterMovementTypes.Atribuição).toBe(true);
+    expect(defaultCaps.canRegisterMovementTypes.Transferência).toBe(false);
+    expect(defaultCaps.canRegisterMovementTypes.Abate).toBe(false);
+    expect(defaultCaps.canExportCsv).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], []).allowed
+    ).toBe(false);
+    expect(
+      canRegisterMovement(provAdmin, 'Abate', true, SAMPLE_UNITS[1], SAMPLE_UNITS[1], []).allowed
+    ).toBe(false);
+    expect(
+      canRegisterMovement(nacAdmin, 'Abate', true, SAMPLE_UNITS[1], SAMPLE_UNITS[1], []).allowed
+    ).toBe(false);
+
+    // Cenário 4: Política corrompida em mapPolicyDoc falha fechado para Nível 1 com invalidPolicy=true
+    const corrupted = mapPolicyDoc('unit_unit-cazenga', { level: 'CORROMPIDO', lockdown: 'sim' }, CONFIRMED);
+    expect(corrupted.invalidPolicy).toBe(true);
+    expect(corrupted.level).toBe(1);
+    expect(corrupted.allowCrossUnitTransfers).toBe(false);
+    expect(corrupted.allowCsvExport).toBe(false);
+    const corruptedCaps = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[2], [corrupted]);
+    expect(corruptedCaps.hasInvalidPolicy).toBe(true);
+    expect(corruptedCaps.effectiveLevel).toBe(1);
+    expect(corruptedCaps.canCreateAssets).toBe(false);
+    expect(corruptedCaps.canExportCsv).toBe(false);
+    expect(corruptedCaps.canRegisterMovementTypes.Transferência).toBe(false);
+    expect(corruptedCaps.canRegisterMovementTypes.Abate).toBe(false);
+
+    // Cenário 5: Nível 4 com requireDualCheckAbate=false não autoriza Abate
+    const level4NoDual = [
+      makePolicy({
+        id: 'unit_unit-luanda',
+        targetType: 'UNIT',
+        targetId: 'unit-luanda',
+        level: 4,
+        requireDualCheckAbate: false,
+      }),
+    ];
+    expect(
+      evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[1], level4NoDual).canRegisterMovementTypes.Abate
+    ).toBe(false);
+
+    // Cenário 6: Transferência assimétrica (Origem Nível 3, Destino Nível 3 sem allowCrossUnitTransfers) -> bloqueada
+    const asymTransferPolicies: SecurityPolicy[] = [
+      makePolicy({
+        id: 'unit_unit-luanda',
+        targetType: 'UNIT',
+        targetId: 'unit-luanda',
+        level: 3,
+        allowCrossUnitTransfers: true,
+      }),
+      makePolicy({
+        id: 'unit_unit-cazenga',
+        targetType: 'UNIT',
+        targetId: 'unit-cazenga',
+        level: 3,
+        allowCrossUnitTransfers: false,
+      }),
+    ];
+    expect(
+      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], asymTransferPolicies)
+        .allowed
+    ).toBe(false);
+
+    // Cenário 7: Lockdown na origem OU no destino bloqueia transferência
+    const destLockPolicies: SecurityPolicy[] = [
+      makePolicy({
+        id: 'unit_unit-luanda',
+        targetType: 'UNIT',
+        targetId: 'unit-luanda',
+        level: 3,
+        allowCrossUnitTransfers: true,
+        lockdown: false,
+      }),
+      makePolicy({
+        id: 'unit_unit-cazenga',
+        targetType: 'UNIT',
+        targetId: 'unit-cazenga',
+        level: 3,
+        allowCrossUnitTransfers: true,
+        lockdown: true,
+        lockdownReason: 'Lockdown no destino',
+      }),
+    ];
+    expect(
+      canRegisterMovement(provAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], destLockPolicies)
+        .allowed
+    ).toBe(false);
+    expect(
+      canRegisterMovement(nacAdmin, 'Transferência', true, SAMPLE_UNITS[1], SAMPLE_UNITS[2], destLockPolicies)
+        .allowed
+    ).toBe(false);
+
+    // Em Nível 1 (canViewPii=false), até ADMIN_PROVINCIAL recebe PII mascarado e CSV bloqueado
+    const capsLevel1 = evaluateEffectiveCapabilities(provAdmin, SAMPLE_UNITS[2], [
+      makePolicy({
+        id: 'unit_unit-cazenga',
+        targetType: 'UNIT',
+        targetId: 'unit-cazenga',
+        level: 1,
+        allowPiiView: false,
+        allowCsvExport: false,
+      }),
+    ]);
+    expect(capsLevel1.canViewPii).toBe(false);
+    expect(capsLevel1.canExportCsv).toBe(false);
+    expect(maskPersonName('Subinspector Paulo', provAdmin.role, capsLevel1.canViewPii)).toBe(
+      REDACTED_NAME
+    );
+  });
+
+  it('Cenário 12: coordenação multi-aba impede troca de conta durante sessão activa/isolamento pendente', () => {
+    const sharedStorage = createMockStorage();
+
+    // Aba 1 autentica utilizador A
+    markTabSessionActive('uid-a', { storage: sharedStorage, tabId: 'tab-1', now: () => 1000 });
+    expect(
+      canSwitchAccountInBrowser('uid-b', { storage: sharedStorage, tabId: 'tab-2', now: () => 2000 }).allowed
+    ).toBe(false);
+
+    // Aba 1 inicia isolamento -> Aba 2 continua bloqueada para uid-b
+    markIsolationStarted('uid-a', { storage: sharedStorage, tabId: 'tab-1', now: () => 2500 });
+    expect(
+      canSwitchAccountInBrowser('uid-b', { storage: sharedStorage, tabId: 'tab-2', now: () => 3000 }).allowed
+    ).toBe(false);
+
+    // Se limpeza falhou/offline, grava lock persistente -> uid-b continua bloqueado, mesmo uid-a pode retomar para sincronizar
+    markIsolationCompleted(false, 'uid-a', 'OFFLINE_PENDING_WRITES', {
+      storage: sharedStorage,
+      tabId: 'tab-1',
+      now: () => 3500,
+    });
+    expect(
+      canSwitchAccountInBrowser('uid-b', { storage: sharedStorage, tabId: 'tab-2', now: () => 4000 }).allowed
+    ).toBe(false);
+    expect(
+      canSwitchAccountInBrowser('uid-a', { storage: sharedStorage, tabId: 'tab-2', now: () => 4000 }).allowed
+    ).toBe(true);
+
+    // Após sincronização online e limpeza bem sucedida, lock é removido e uid-b é permitido
+    markIsolationCompleted(true, 'uid-a', null, {
+      storage: sharedStorage,
+      tabId: 'tab-1',
+      now: () => 5000,
+    });
+    releaseTabSession('uid-a', { storage: sharedStorage, tabId: 'tab-1', now: () => 5001 });
+    expect(
+      canSwitchAccountInBrowser('uid-b', { storage: sharedStorage, tabId: 'tab-2', now: () => 5100 }).allowed
+    ).toBe(true);
+  });
+
+  it('Cenários 13–15: fila de contingência isolada por UID, bloqueio definitivo pós-Lockdown e recuperação pós-reinício', () => {
+    const persistentStorage = createMockStorage();
+
+    // Enfileira movimento offline para uid-op1 (PII minimizado: sem nome completo do recebedor/operador)
+    enqueueContingencyEntry(
+      {
+        id: 'mov-off-1',
+        uid: 'uid-op1',
+        unidadeOrigem: 'unit-cazenga',
+        timestamp: '2026-12-05T10:00:00.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Atribuição',
+          bemId: 'bem-1',
+          bemNumeroSerie: 'SN-001',
+          unidadeDestinoId: 'unit-cazenga',
+          responsavelRecebedorId: 'pers-1',
+          docReferencia: 'GUIA-OFF-1',
+          observacoes: 'Registo offline',
+          estadoBemResultante: 'Atribuído',
+        },
+        status: 'PRESERVED_UNSYNCED',
+        motivoRejeicao: null,
+      },
+      persistentStorage
+    );
+
+    // Deduplicação impede duplicar operação idêntica
+    enqueueContingencyEntry(
+      {
+        id: 'mov-off-1-dup',
+        uid: 'uid-op1',
+        unidadeOrigem: 'unit-cazenga',
+        timestamp: '2026-12-05T10:00:05.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Atribuição',
+          bemId: 'bem-1',
+          bemNumeroSerie: 'SN-001',
+          unidadeDestinoId: 'unit-cazenga',
+          responsavelRecebedorId: 'pers-1',
+          docReferencia: 'GUIA-OFF-1',
+          observacoes: 'Registo offline',
+          estadoBemResultante: 'Atribuído',
+        },
+        status: 'PRESERVED_UNSYNCED',
+        motivoRejeicao: null,
+      },
+      persistentStorage
+    );
+
+    // Cenário 13: Isolamento estrito por UID e preservação perante clearSincraBrowserStorageCaches
+    expect(readContingencyQueue('uid-op1', persistentStorage)).toHaveLength(1);
+    expect(readContingencyQueue('uid-op2', persistentStorage)).toHaveLength(0);
+    expect(hasPendingContingencyForUid('uid-op1', persistentStorage)).toBe(true);
+    expect(hasPendingContingencyForUid('uid-op2', persistentStorage)).toBe(false);
+
+    const rawSerialized = persistentStorage.getItem(`${CONTINGENCY_KEY_PREFIX}uid-op1`) ?? '';
+    expect(rawSerialized).not.toContain('responsavelRecebedorNome');
+
+    // Simula clearSincraBrowserStorageCaches com window mockado -> mantém fila de contingência intacta
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: persistentStorage, sessionStorage: createMockStorage() },
+      configurable: true,
+    });
+    try {
+      clearSincraBrowserStorageCaches();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+      });
+    }
+    expect(readContingencyQueue('uid-op1', persistentStorage)).toHaveLength(1);
+
+    // Cenário 14: Após rejeição por Lockdown, entrada fica bloqueada para auto-replay e não é apagada nem rebaixada
+    const rejected = markContingencyRejected(
+      'uid-op1',
+      'mov-off-1',
+      'REJECTED_LOCKDOWN',
+      'Sector em Lockdown durante reconexão.',
+      persistentStorage
+    );
+    expect(rejected?.lockedForAutoReplay).toBe(true);
+    expect(rejected?.status).toBe('REJECTED_LOCKDOWN');
+    expect(hasPendingContingencyForUid('uid-op1', persistentStorage)).toBe(false);
+
+    // removeSyncedContingencyEntry nunca elimina entradas REJECTED_LOCKDOWN (apenas auditoria humana)
+    removeSyncedContingencyEntry('uid-op1', 'mov-off-1', persistentStorage);
+    expect(readContingencyQueue('uid-op1', persistentStorage)).toHaveLength(1);
+
+    // Tentativa de marcar novamente como PENDING_SYNC não rebaixa lockedForAutoReplay
+    enqueueContingencyEntry(
+      {
+        id: 'mov-off-1',
+        uid: 'uid-op1',
+        unidadeOrigem: 'unit-cazenga',
+        timestamp: '2026-12-05T10:05:00.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Atribuição',
+          bemId: 'bem-1',
+          bemNumeroSerie: 'SN-001',
+          unidadeDestinoId: 'unit-cazenga',
+          responsavelRecebedorId: 'pers-1',
+          docReferencia: 'GUIA-OFF-1',
+          observacoes: 'Tentativa reenvio',
+          estadoBemResultante: 'Atribuído',
+        },
+        status: 'PENDING_SYNC',
+        motivoRejeicao: null,
+      },
+      persistentStorage
+    );
+    expect(readContingencyQueue('uid-op1', persistentStorage)[0]?.status).toBe('REJECTED_LOCKDOWN');
+
+    // Cenário 15: Simula reinício do browser (leitura fresca do mesmo storage persistente) e dispensa apenas após análise
+    const afterRestart = readContingencyQueue('uid-op1', persistentStorage);
+    expect(afterRestart).toHaveLength(1);
+    expect(afterRestart[0].id).toBe('mov-off-1');
+
+    // preservePendingMovementsToContingency também preserva movimentos com syncMeta.hasPendingWrites
+    const preservedList = preservePendingMovementsToContingency(
+      'uid-op1',
+      [
+        {
+          id: 'mov-off-2',
+          tipo: 'Devolução',
+          dataHora: '2026-12-05T10:10:00.000Z',
+          bemId: 'bem-2',
+          bemNumeroSerie: 'SN-002',
+          unidadeOrigemId: 'unit-cazenga',
+          unidadeDestinoId: 'unit-cazenga',
+          responsavelRecebedorId: null,
+          responsavelRecebedorNome: 'Arrecadação',
+          responsavelRecebedorCargo: '',
+          registadoPorUid: 'uid-op1',
+          registadoPorNome: 'Operador 1',
+          docReferencia: 'DEV-02',
+          observacoes: '',
+          estadoBemResultante: 'Em Arrecadação',
+          createdAt: '2026-12-05T10:10:00.000Z',
+          syncMeta: PENDING,
+        },
+      ],
+      persistentStorage
+    );
+    expect(preservedList.some((e) => e.id === 'mov-off-2' && e.status === 'PRESERVED_UNSYNCED')).toBe(
+      true
+    );
+
+    // dismissAnalyzedContingencyEntry só remove entradas lockedForAutoReplay, nunca pendentes
+    dismissAnalyzedContingencyEntry('uid-op1', 'mov-off-2', persistentStorage);
+    expect(readContingencyQueue('uid-op1', persistentStorage).some((e) => e.id === 'mov-off-2')).toBe(
+      true
+    );
+    dismissAnalyzedContingencyEntry('uid-op1', 'mov-off-1', persistentStorage);
+    expect(readContingencyQueue('uid-op1', persistentStorage).some((e) => e.id === 'mov-off-1')).toBe(
+      false
+    );
+  });
+});
+
+describe('SINCRA — Modo Sentinela (PIN de Turno) e Resumo Anónimo Pré-Login', () => {
+  it('rejeita PINs triviais, armazena apenas hash com salt e bloqueia após 3 tentativas falhadas', async () => {
+    expect(validateShiftPinFormat('1234').valid).toBe(false);
+    expect(validateShiftPinFormat('123456').valid).toBe(false);
+    expect(validateShiftPinFormat('111111').valid).toBe(false);
+    expect(validateShiftPinFormat('112211').valid).toBe(false);
+    expect(validateShiftPinFormat('482915').valid).toBe(true);
+
+    const storeData = new Map<string, string>();
+    const sessionMock = {
+      getItem: (k: string) => storeData.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeData.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storeData.delete(k);
+      },
+    };
+
+    await configureAndLockSentinel('uid-sentinel-1', '482915', true, sessionMock);
+    const storedRaw = [...storeData.values()].join(' ');
+    expect(storedRaw).not.toContain('482915');
+    expect(readSentinelLockState('uid-sentinel-1', sessionMock)?.locked).toBe(true);
+
+    const fail1 = await verifySentinelPin('uid-sentinel-1', '904123', sessionMock);
+    expect(fail1.ok).toBe(false);
+    expect(fail1.lockedOut).toBe(false);
+    expect(fail1.attemptsRemaining).toBe(2);
+
+    const fail2 = await verifySentinelPin('uid-sentinel-1', '904124', sessionMock);
+    expect(fail2.ok).toBe(false);
+    expect(fail2.lockedOut).toBe(false);
+    expect(fail2.attemptsRemaining).toBe(1);
+
+    const fail3 = await verifySentinelPin('uid-sentinel-1', '904125', sessionMock);
+    expect(fail3.ok).toBe(false);
+    expect(fail3.lockedOut).toBe(true);
+    expect(fail3.attemptsRemaining).toBe(0);
+    expect(readSentinelLockState('uid-sentinel-1', sessionMock)).toBeNull();
+
+    // Novo ciclo: desbloqueio válido limpa falhas e destrava
+    await configureAndLockSentinel('uid-sentinel-1', '739104', true, sessionMock);
+    const okUnlock = await verifySentinelPin('uid-sentinel-1', '739104', sessionMock);
+    expect(okUnlock.ok).toBe(true);
+    expect(okUnlock.lockedOut).toBe(false);
+    expect(readSentinelLockState('uid-sentinel-1', sessionMock)?.locked).toBe(false);
+
+    clearSentinelLockState('uid-sentinel-1', sessionMock);
+    expect(readSentinelLockState('uid-sentinel-1', sessionMock)).toBeNull();
+  });
+
+  it('resume contingência pré-login por contagem agregada sem expor UID nem PII', () => {
+    const storeData = new Map<string, string>();
+    const storageMock = {
+      get length() {
+        return storeData.size;
+      },
+      key: (idx: number) => Array.from(storeData.keys())[idx] ?? null,
+      getItem: (k: string) => storeData.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeData.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storeData.delete(k);
+      },
+    };
+
+    enqueueContingencyEntry(
+      {
+        id: 'mov-pre-1',
+        uid: 'uid-secreto-1',
+        unidadeOrigem: 'unit-secreta',
+        timestamp: '2026-12-10T10:00:00.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Atribuição',
+          bemId: 'bem-1',
+          bemNumeroSerie: 'SN-CONFIDENCIAL',
+          unidadeDestinoId: 'unit-secreta',
+          responsavelRecebedorId: 'pers-1',
+          docReferencia: 'GUIA-99',
+          observacoes: '',
+          estadoBemResultante: 'Atribuído',
+        },
+        status: 'PRESERVED_UNSYNCED',
+        motivoRejeicao: null,
+      },
+      storageMock
+    );
+    enqueueContingencyEntry(
+      {
+        id: 'mov-pre-2',
+        uid: 'uid-secreto-2',
+        unidadeOrigem: 'unit-secreta-2',
+        timestamp: '2026-12-10T10:01:00.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Transferência',
+          bemId: 'bem-2',
+          bemNumeroSerie: 'SN-2',
+          unidadeDestinoId: 'unit-3',
+          responsavelRecebedorId: null,
+          docReferencia: 'GUIA-100',
+          observacoes: '',
+          estadoBemResultante: 'Em Arrecadação',
+        },
+        status: 'REJECTED_LOCKDOWN',
+        motivoRejeicao: 'Lockdown',
+      },
+      storageMock
+    );
+
+    const summary = inspectTerminalContingencySummary(storageMock);
+    expect(summary).toEqual({
+      hasPending: true,
+      pendingCount: 1,
+      lockedRejectedCount: 1,
+    });
+    expect(JSON.stringify(summary)).not.toContain('uid-secreto');
+    expect(JSON.stringify(summary)).not.toContain('SN-CONFIDENCIAL');
+  });
+});
+
+
+
+

@@ -18,6 +18,8 @@ import {
   type Movement,
   type MovementType,
   type Personnel,
+  type SectorCapabilities,
+  type SecurityPolicy,
   type Unit,
 } from '../types';
 import { buildMovementsCsv, downloadCsvFile } from '../utils/csv';
@@ -30,6 +32,8 @@ interface DashboardPageProps {
   movements: Movement[];
   units: Unit[];
   personnel: Personnel[];
+  securityPolicies: SecurityPolicy[];
+  capabilities: SectorCapabilities;
   isOnline: boolean;
   onError: (err: unknown) => void;
   onOpenMovements?: () => void;
@@ -65,6 +69,8 @@ export function DashboardPage({
   movements,
   units,
   personnel,
+  securityPolicies,
+  capabilities,
   isOnline,
   onError,
   onOpenMovements,
@@ -74,9 +80,16 @@ export function DashboardPage({
   const [serialOrId, setSerialOrId] = useState('');
   const [movementType, setMovementType] = useState<MovementType>('Atribuição');
   const [targetValue, setTargetValue] = useState('');
+  const [docReferencia, setDocReferencia] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+
+  const effectiveMovementType = useMemo<MovementType>(() => {
+    if (capabilities.canRegisterMovementTypes[movementType]) return movementType;
+    const firstAllowed = MOVEMENT_TYPES.find((t) => capabilities.canRegisterMovementTypes[t]);
+    return firstAllowed ?? 'Devolução';
+  }, [capabilities.canRegisterMovementTypes, movementType]);
 
   const kpis = useMemo(() => {
     const total = assets.length;
@@ -112,12 +125,25 @@ export function DashboardPage({
 
   const recentMovements = useMemo(() => movements.slice(0, 8), [movements]);
 
-  const canWrite = !isAuditorRole(actor.role);
-  const blockedOffline = isCriticalMovementBlockedOffline(movementType, isOnline);
+  const canWrite =
+    !isAuditorRole(actor.role) &&
+    !capabilities.isLockdown &&
+    Object.values(capabilities.canRegisterMovementTypes).some(Boolean);
+
+  const blockedOffline =
+    (!isOnline && !capabilities.canUseOffline) ||
+    isCriticalMovementBlockedOffline(effectiveMovementType, isOnline);
 
   const handleQuickRegister = async (e: FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+
+    if (!capabilities.canRegisterMovementTypes[effectiveMovementType]) {
+      onError(
+        `Política do sector (Nível ${capabilities.effectiveLevel}) não autoriza "${effectiveMovementType}".`
+      );
+      return;
+    }
 
     const term = serialOrId.trim().toLowerCase();
     const matchedAsset = assets.find(
@@ -130,7 +156,16 @@ export function DashboardPage({
     }
 
     if (blockedOffline) {
-      onError(`Operação "${movementType}" bloqueada em modo offline.`);
+      onError(`Operação "${effectiveMovementType}" bloqueada em modo offline.`);
+      return;
+    }
+
+    if (
+      effectiveMovementType === 'Abate' &&
+      capabilities.requireDualCheckAbate &&
+      docReferencia.trim().length < 4
+    ) {
+      onError('Abate em Nível 4 exige referência documental válida (mínimo 4 caracteres).');
       return;
     }
 
@@ -139,7 +174,7 @@ export function DashboardPage({
     let respNome = targetValue.trim();
     let respCargo = '';
 
-    if (movementType === 'Transferência') {
+    if (effectiveMovementType === 'Transferência') {
       const matchedUnit = units.find(
         (u) => u.id === targetValue || u.nome.toLowerCase() === targetValue.trim().toLowerCase()
       );
@@ -149,7 +184,7 @@ export function DashboardPage({
       }
       destinoUnitId = matchedUnit.id;
       respNome = matchedUnit.nome;
-    } else {
+    } else if (capabilities.canViewPii) {
       const matchedPerson = personnel.find(
         (p) =>
           p.id === targetValue || p.nomeCompleto.toLowerCase() === targetValue.trim().toLowerCase()
@@ -167,23 +202,25 @@ export function DashboardPage({
     try {
       await repos.movements.registerMovement(
         {
-          tipo: movementType,
+          tipo: effectiveMovementType,
           bemId: matchedAsset.id,
           unidadeDestinoId: destinoUnitId,
           responsavelRecebedorId: respId,
           responsavelRecebedorNome: respNome,
           responsavelRecebedorCargo: respCargo,
-          docReferencia: '',
+          docReferencia: docReferencia.trim(),
           observacoes: '',
         },
         matchedAsset,
         actor,
         isOnline,
         originUnit,
-        destUnit
+        destUnit,
+        securityPolicies
       );
       setSerialOrId('');
       setTargetValue('');
+      setDocReferencia('');
     } catch (err) {
       onError(err);
     } finally {
@@ -192,7 +229,8 @@ export function DashboardPage({
   };
 
   const handleExportCsv = () => {
-    const csv = buildMovementsCsv(recentMovements, units, actor.role);
+    if (!capabilities.canExportCsv) return;
+    const csv = buildMovementsCsv(recentMovements, units, actor.role, capabilities.canViewPii);
     downloadCsvFile(`sincra_movimentacoes_${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
@@ -271,12 +309,17 @@ export function DashboardPage({
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col">
-          <div className="px-4 md:px-5 py-3 md:py-3.5 border-b border-slate-100 flex items-center gap-2">
-            <Zap className="h-4 w-4 text-[#1D63DC] md:hidden shrink-0" aria-hidden="true" />
-            <h2 className="text-[15px] font-semibold text-[#13233D]">
-              <span className="md:hidden">Registar Movimento</span>
-              <span className="hidden md:inline">Ação Rápida — Registo de Movimento</span>
-            </h2>
+          <div className="px-4 md:px-5 py-3 md:py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-[#1D63DC] md:hidden shrink-0" aria-hidden="true" />
+              <h2 className="text-[15px] font-semibold text-[#13233D]">
+                <span className="md:hidden">Registar Movimento</span>
+                <span className="hidden md:inline">Ação Rápida — Registo de Movimento</span>
+              </h2>
+            </div>
+            <span className="text-[11px] font-mono font-semibold text-slate-500">
+              {capabilities.isLockdown ? 'LOCKDOWN' : `Nível ${capabilities.effectiveLevel}`}
+            </span>
           </div>
 
           <form
@@ -320,7 +363,7 @@ export function DashboardPage({
                 </label>
                 <select
                   id="quick-type"
-                  value={movementType}
+                  value={effectiveMovementType}
                   onChange={(e) => {
                     setMovementType(e.target.value as MovementType);
                     setTargetValue('');
@@ -329,11 +372,14 @@ export function DashboardPage({
                   className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm text-[#13233D] bg-white focus:outline-none focus:border-[#13294B] disabled:bg-slate-50"
                 >
                   {MOVEMENT_TYPES.map((t) => {
-                    const disabledOffline = isCriticalMovementBlockedOffline(t, isOnline);
+                    const blockedByPolicy = !capabilities.canRegisterMovementTypes[t];
+                    const disabledOffline =
+                      (!isOnline && !capabilities.canUseOffline) ||
+                      isCriticalMovementBlockedOffline(t, isOnline);
                     return (
-                      <option key={t} value={t} disabled={disabledOffline}>
+                      <option key={t} value={t} disabled={blockedByPolicy || disabledOffline}>
                         {t}
-                        {disabledOffline ? ' (Offline)' : ''}
+                        {blockedByPolicy ? ' (Restrito)' : disabledOffline ? ' (Offline)' : ''}
                       </option>
                     );
                   })}
@@ -347,7 +393,7 @@ export function DashboardPage({
                 >
                   Destino / Responsável
                 </label>
-                {movementType === 'Transferência' ? (
+                {effectiveMovementType === 'Transferência' ? (
                   <select
                     id="quick-target"
                     value={targetValue}
@@ -370,26 +416,50 @@ export function DashboardPage({
                     <input
                       id="quick-target"
                       type="text"
-                      list="dashboard-personnel-list"
+                      list={capabilities.canViewPii ? 'dashboard-personnel-list' : undefined}
                       value={targetValue}
                       onChange={(e) => setTargetValue(e.target.value)}
                       disabled={!canWrite}
-                      placeholder="Nome ou Nº"
+                      placeholder={capabilities.canViewPii ? 'Nome ou Nº' : 'Arrecadação / Guia'}
                       className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:border-[#13294B] disabled:bg-slate-50"
                     />
-                    <datalist id="dashboard-personnel-list">
-                      {personnel
-                        .filter((p) => p.estado === 'Ativo')
-                        .map((p) => (
-                          <option key={p.id} value={p.nomeCompleto}>
-                            {p.cargo}
-                          </option>
-                        ))}
-                    </datalist>
+                    {capabilities.canViewPii && (
+                      <datalist id="dashboard-personnel-list">
+                        {personnel
+                          .filter((p) => p.estado === 'Ativo')
+                          .map((p) => (
+                            <option key={p.id} value={p.nomeCompleto}>
+                              {p.cargo}
+                            </option>
+                          ))}
+                      </datalist>
+                    )}
                   </>
                 )}
               </div>
             </div>
+
+            {effectiveMovementType === 'Abate' && capabilities.requireDualCheckAbate && (
+              <div>
+                <label
+                  htmlFor="quick-docref"
+                  className="block text-xs font-medium text-amber-800 mb-1"
+                >
+                  Guia / Despacho de Abate (Dupla Validação Nível 4)
+                </label>
+                <input
+                  id="quick-docref"
+                  type="text"
+                  required
+                  minLength={4}
+                  value={docReferencia}
+                  onChange={(e) => setDocReferencia(e.target.value)}
+                  disabled={!canWrite}
+                  placeholder="Ex: DESP-ABATE-2026/01"
+                  className="w-full min-h-[42px] rounded-lg border border-amber-300 bg-amber-50/40 px-3 text-sm text-[#13233D]"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
@@ -398,7 +468,13 @@ export function DashboardPage({
             >
               <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                {submitting ? 'A registar...' : blockedOffline ? 'Bloqueado Offline' : 'Registar'}
+                {capabilities.isLockdown
+                  ? 'Bloqueado (Lockdown)'
+                  : submitting
+                    ? 'A registar...'
+                    : blockedOffline
+                      ? 'Bloqueado Offline'
+                      : 'Registar'}
               </span>
             </button>
           </form>
@@ -427,14 +503,16 @@ export function DashboardPage({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="hidden md:inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-[#13294B] px-4 py-2 text-xs md:text-sm font-medium text-white hover:bg-[#1B3966] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            Exportar CSV
-          </button>
+          {capabilities.canExportCsv && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="hidden md:inline-flex items-center gap-1.5 min-h-[38px] rounded-lg bg-[#13294B] px-4 py-2 text-xs md:text-sm font-medium text-white hover:bg-[#1B3966] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Exportar CSV
+            </button>
+          )}
         </div>
 
         {/* Lista compacta Mobile (alimentada pelos mesmos dados, sem forçar flex em <table>) */}
@@ -469,7 +547,11 @@ export function DashboardPage({
                       <div className="mt-0.5 text-xs text-slate-500 break-words">
                         {origem === destino ? origem : `${origem} → ${destino}`}
                         {m.responsavelRecebedorNome
-                          ? ` · ${maskPersonName(m.responsavelRecebedorNome, actor.role)}`
+                          ? ` · ${maskPersonName(
+                              m.responsavelRecebedorNome,
+                              actor.role,
+                              capabilities.canViewPii
+                            )}`
                           : ''}
                       </div>
                     </div>
@@ -532,7 +614,11 @@ export function DashboardPage({
                         {origem === destino ? origem : `${origem} → ${destino}`}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {maskPersonName(m.responsavelRecebedorNome, actor.role)}
+                        {maskPersonName(
+                          m.responsavelRecebedorNome,
+                          actor.role,
+                          capabilities.canViewPii
+                        )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span

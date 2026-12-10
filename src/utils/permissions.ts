@@ -1,5 +1,6 @@
 import {
   CRITICAL_OFFLINE_BLOCKED_MOVEMENTS,
+  SECURITY_LEVEL_META,
   type ActorContext,
   type AnyUserRole,
   type AppUser,
@@ -9,6 +10,9 @@ import {
   type RoleCode,
   type ScopeMode,
   type ScopeType,
+  type SectorCapabilities,
+  type SecurityLevel,
+  type SecurityPolicy,
   type TerritorialScope,
   type Unit,
 } from '../types';
@@ -422,12 +426,331 @@ export function validateUserScopeAssignment(
   return { allowed: true };
 }
 
+const ROLE_ASSIGNMENT_RANK: Record<RoleCode, number> = {
+  OPERADOR: 1,
+  AUDITOR_PROVINCIAL: 2,
+  ADMIN_MUNICIPAL: 3,
+  ADMIN_PROVINCIAL: 4,
+  AUDITOR_NACIONAL: 5,
+  ADMIN_NACIONAL: 6,
+};
+
+export function isRoleWithinPolicyCeiling(role: RoleCode, maxRole: RoleCode): boolean {
+  return ROLE_ASSIGNMENT_RANK[role] <= ROLE_ASSIGNMENT_RANK[maxRole];
+}
+
+export function resolveEffectiveSectorPolicy(
+  policies: SecurityPolicy[],
+  target:
+    | { unitId?: string | null; provinceId?: ProvinceId | null }
+    | Pick<Unit, 'id' | 'provinceId'>
+    | null
+    | undefined
+): {
+  effectivePolicy: SecurityPolicy | null;
+  unitPolicy: SecurityPolicy | null;
+  provincePolicy: SecurityPolicy | null;
+  isLockdown: boolean;
+  lockdownReason: string;
+  hasInvalidPolicy: boolean;
+  invalidPolicyReason: string;
+} {
+  if (!policies || policies.length === 0) {
+    return {
+      effectivePolicy: null,
+      unitPolicy: null,
+      provincePolicy: null,
+      isLockdown: false,
+      lockdownReason: '',
+      hasInvalidPolicy: false,
+      invalidPolicyReason: '',
+    };
+  }
+
+  const unitId =
+    target && 'id' in target
+      ? target.id
+      : target && 'unitId' in target
+        ? target.unitId ?? null
+        : null;
+  const provinceId = target?.provinceId ?? null;
+
+  const unitPolicy = unitId
+    ? policies.find((p) => p.targetType === 'UNIT' && p.targetId === unitId) ?? null
+    : null;
+  const provincePolicy = provinceId
+    ? policies.find((p) => p.targetType === 'PROVINCE' && p.targetId === provinceId) ?? null
+    : null;
+
+  const effectivePolicy = unitPolicy ?? provincePolicy ?? null;
+  const isLockdown = Boolean(unitPolicy?.lockdown || provincePolicy?.lockdown);
+  const lockdownReason = unitPolicy?.lockdown
+    ? unitPolicy.lockdownReason
+    : provincePolicy?.lockdown
+      ? provincePolicy.lockdownReason
+      : '';
+  const hasInvalidPolicy = Boolean(unitPolicy?.invalidPolicy || provincePolicy?.invalidPolicy);
+  const invalidPolicyReason = unitPolicy?.invalidPolicy
+    ? unitPolicy.invalidReason || 'Política da unidade inválida ou corrompida.'
+    : provincePolicy?.invalidPolicy
+      ? provincePolicy.invalidReason || 'Política provincial inválida ou corrompida.'
+      : '';
+
+  return {
+    effectivePolicy,
+    unitPolicy,
+    provincePolicy,
+    isLockdown,
+    lockdownReason,
+    hasInvalidPolicy,
+    invalidPolicyReason,
+  };
+}
+
+/**
+ * Fórmula institucional obrigatória:
+ * Acesso efectivo = Perfil + Competência territorial + Política do sector + Estado da conta.
+ * O nível de segurança NUNCA eleva nem substitui o perfil base do utilizador.
+ */
+export function evaluateEffectiveCapabilities(
+  actor: ActorContext | null,
+  sectorTarget:
+    | { unitId?: string | null; provinceId?: ProvinceId | null }
+    | Pick<Unit, 'id' | 'provinceId'>
+    | null
+    | undefined,
+  policies: SecurityPolicy[],
+  options?: { centralCommandBypass?: boolean }
+): SectorCapabilities {
+  const resolvedTarget = sectorTarget ?? {
+    unitId: actor?.scopeUnitId ?? actor?.unidadeId ?? null,
+    provinceId: actor?.provinceIds?.[0] ?? null,
+  };
+
+  const {
+    effectivePolicy,
+    isLockdown,
+    lockdownReason,
+    hasInvalidPolicy,
+    invalidPolicyReason,
+  } = resolveEffectiveSectorPolicy(policies, resolvedTarget);
+
+  const effectiveLevel: SecurityLevel = hasInvalidPolicy ? 1 : (effectivePolicy?.level ?? 2);
+  const defaultMeta = SECURITY_LEVEL_META[effectiveLevel];
+  const isCentralBypass = Boolean(
+    options?.centralCommandBypass &&
+      actor?.role === 'ADMIN_NACIONAL' &&
+      actor.scopeMode === 'NATIONAL'
+  );
+
+  if (!actor) {
+    return {
+      policy: effectivePolicy,
+      isDefaultPolicy: !effectivePolicy,
+      effectiveLevel,
+      isLockdown,
+      lockdownReason,
+      hasInvalidPolicy,
+      invalidPolicyWarning: hasInvalidPolicy ? invalidPolicyReason : undefined,
+      canCreateAssets: false,
+      canEditAssets: false,
+      canManagePersonnel: false,
+      canManageUnitsInSector: false,
+      canManageUsersInSector: false,
+      canUseOffline: false,
+      canExportCsv: false,
+      canViewPii: false,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'OPERADOR',
+      canRegisterMovementTypes: {
+        Entrada: false,
+        Atribuição: false,
+        Devolução: false,
+        Transferência: false,
+        Manutenção: false,
+        Abate: false,
+      },
+    };
+  }
+
+  const isAuditor = isAuditorRole(actor.role);
+  const isOperator = actor.role === 'OPERADOR';
+  const isManager = canManageUnits(actor.role);
+  const isLegacyExact = Boolean(actor.isLegacyCompat && actor.scopeMode === 'EXACT');
+
+  if (isCentralBypass) {
+    return {
+      policy: effectivePolicy,
+      isDefaultPolicy: !effectivePolicy,
+      effectiveLevel,
+      isLockdown,
+      lockdownReason,
+      hasInvalidPolicy,
+      invalidPolicyWarning: hasInvalidPolicy ? invalidPolicyReason : undefined,
+      canCreateAssets: true,
+      canEditAssets: true,
+      canManagePersonnel: true,
+      canManageUnitsInSector: true,
+      canManageUsersInSector: true,
+      canUseOffline: true,
+      canExportCsv: true,
+      canViewPii: true,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'ADMIN_NACIONAL',
+      canRegisterMovementTypes: {
+        Entrada: true,
+        Atribuição: true,
+        Devolução: true,
+        Transferência: true,
+        Manutenção: true,
+        Abate: true,
+      },
+    };
+  }
+
+  if (isLockdown) {
+    return {
+      policy: effectivePolicy,
+      isDefaultPolicy: !effectivePolicy,
+      effectiveLevel: 1,
+      isLockdown: true,
+      lockdownReason: lockdownReason || 'Sector sob bloqueio de emergência (Lockdown).',
+      hasInvalidPolicy,
+      invalidPolicyWarning: hasInvalidPolicy ? invalidPolicyReason : undefined,
+      canCreateAssets: false,
+      canEditAssets: false,
+      canManagePersonnel: false,
+      canManageUnitsInSector: false,
+      canManageUsersInSector: false,
+      canUseOffline: false,
+      canExportCsv: false,
+      canViewPii: false,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'OPERADOR',
+      canRegisterMovementTypes: {
+        Entrada: false,
+        Atribuição: false,
+        Devolução: false,
+        Transferência: false,
+        Manutenção: false,
+        Abate: false,
+      },
+    };
+  }
+
+  if (hasInvalidPolicy) {
+    return {
+      policy: effectivePolicy,
+      isDefaultPolicy: false,
+      effectiveLevel: 1,
+      isLockdown: false,
+      lockdownReason: '',
+      hasInvalidPolicy: true,
+      invalidPolicyWarning:
+        invalidPolicyReason ||
+        'Política de segurança inválida ou corrompida. Operações críticas bloqueadas (fail-closed).',
+      canCreateAssets: false,
+      canEditAssets: false,
+      canManagePersonnel: false,
+      canManageUnitsInSector: false,
+      canManageUsersInSector: false,
+      canUseOffline: false,
+      canExportCsv: false,
+      canViewPii: false,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'OPERADOR',
+      canRegisterMovementTypes: {
+        Entrada: false,
+        Atribuição: false,
+        Devolução: false,
+        Transferência: false,
+        Manutenção: false,
+        Abate: false,
+      },
+    };
+  }
+
+  const maxAssignableRole = effectivePolicy?.maxAssignableRole ?? 'ADMIN_MUNICIPAL';
+
+  if (effectiveLevel === 1) {
+    return {
+      policy: effectivePolicy,
+      isDefaultPolicy: !effectivePolicy,
+      effectiveLevel: 1,
+      isLockdown: false,
+      lockdownReason: '',
+      hasInvalidPolicy: false,
+      canCreateAssets: false,
+      canEditAssets: false,
+      canManagePersonnel: false,
+      canManageUnitsInSector: false,
+      canManageUsersInSector: false,
+      canUseOffline: false,
+      canExportCsv: false,
+      canViewPii: false,
+      requireDualCheckAbate: true,
+      maxAssignableRole: 'OPERADOR',
+      canRegisterMovementTypes: {
+        Entrada: false,
+        Atribuição: false,
+        Devolução: !isAuditor,
+        Transferência: false,
+        Manutenção: !isAuditor,
+        Abate: false,
+      },
+    };
+  }
+
+  // Fail-closed quando não existe política explícita criada:
+  // Permite apenas operações normais de Nível 2 (Entrada, Atribuição, Devolução, Manutenção),
+  // bloqueando Transferências entre unidades, Abates e Exportação CSV.
+  const allowCrossUnitTransfers = effectivePolicy
+    ? effectivePolicy.level >= 2 && effectivePolicy.allowCrossUnitTransfers === true
+    : false;
+  const allowCsvExport = effectivePolicy ? effectivePolicy.allowCsvExport === true : false;
+  const allowOffline = effectivePolicy
+    ? effectivePolicy.allowOfflineMovements === true
+    : defaultMeta.allowOfflineMovements;
+  const allowPiiView = effectivePolicy ? effectivePolicy.allowPiiView === true : true;
+  const allowAbateByPolicy = effectivePolicy
+    ? effectivePolicy.level >= 4 && effectivePolicy.requireDualCheckAbate === true
+    : false;
+
+  return {
+    policy: effectivePolicy,
+    isDefaultPolicy: !effectivePolicy,
+    effectiveLevel,
+    isLockdown: false,
+    lockdownReason: '',
+    hasInvalidPolicy: false,
+    canCreateAssets: !isAuditor,
+    canEditAssets: !isAuditor,
+    canManagePersonnel: !isAuditor,
+    canManageUnitsInSector: isManager && !isLegacyExact,
+    canManageUsersInSector: isManager && !isLegacyExact,
+    canUseOffline: !isAuditor && allowOffline,
+    canExportCsv: allowCsvExport,
+    canViewPii: !isAuditor && allowPiiView,
+    requireDualCheckAbate: true,
+    maxAssignableRole,
+    canRegisterMovementTypes: {
+      Entrada: !isAuditor,
+      Atribuição: !isAuditor,
+      Devolução: !isAuditor,
+      Transferência: !isAuditor && !isLegacyExact && allowCrossUnitTransfers,
+      Manutenção: !isAuditor,
+      Abate: !isAuditor && !isOperator && allowAbateByPolicy,
+    },
+  };
+}
+
 export function canRegisterMovement(
   actorOrRole: ActorContext | AnyUserRole,
   movementType: MovementType,
   isOnline: boolean,
   assetUnitOrId: Unit | string,
-  userUnitOrDest: Unit | string | null | undefined
+  userUnitOrDest: Unit | string | null | undefined,
+  policies?: SecurityPolicy[]
 ): { allowed: boolean; reason?: string } {
   const role: AnyUserRole = typeof actorOrRole === 'string' ? actorOrRole : actorOrRole.role;
 
@@ -470,6 +793,87 @@ export function canRegisterMovement(
         allowed: false,
         reason: 'Unidade de destino da transferência fora do seu âmbito territorial.',
       };
+    }
+  }
+
+  // Validação dinâmica de política de segurança do sector (Fail-Closed: avaliada mesmo quando policies = [])
+  const resolvedPolicies = policies ?? [];
+  const originTarget =
+    typeof assetUnitOrId === 'string'
+      ? { unitId: assetUnitOrId, provinceId: actorOrRole.provinceIds?.[0] ?? null }
+      : assetUnitOrId;
+  const origCaps = evaluateEffectiveCapabilities(actorOrRole, originTarget, resolvedPolicies);
+
+  const enforceSectorPolicy =
+    actorOrRole.role !== 'ADMIN_NACIONAL' ||
+    movementType === 'Abate' ||
+    movementType === 'Transferência';
+
+  if (enforceSectorPolicy) {
+    if (origCaps.hasInvalidPolicy) {
+      return {
+        allowed: false,
+        reason: origCaps.invalidPolicyWarning ?? 'Política de segurança do sector inválida (fail-closed).',
+      };
+    }
+
+    if (!isOnline && !origCaps.canUseOffline) {
+      return {
+        allowed: false,
+        reason: 'Política de segurança do sector proíbe registos offline (Nível 1 / Lockdown).',
+      };
+    }
+
+    if (origCaps.isLockdown) {
+      return {
+        allowed: false,
+        reason: `Sector de origem em Lockdown: ${origCaps.lockdownReason}`,
+      };
+    }
+
+    if (!origCaps.canRegisterMovementTypes[movementType]) {
+      return {
+        allowed: false,
+        reason: origCaps.isDefaultPolicy
+          ? `Política explícita ausente no sector: "${movementType}" exige configuração aprovada.`
+          : `Política do sector (Nível ${origCaps.effectiveLevel}) não autoriza "${movementType}".`,
+      };
+    }
+
+    if (movementType === 'Transferência') {
+      if (!userUnitOrDest) {
+        return {
+          allowed: false,
+          reason: 'Unidade de destino obrigatória para transferência.',
+        };
+      }
+      const destTarget =
+        typeof userUnitOrDest === 'string'
+          ? { unitId: userUnitOrDest, provinceId: actorOrRole.provinceIds?.[0] ?? null }
+          : userUnitOrDest;
+      const destCaps = evaluateEffectiveCapabilities(actorOrRole, destTarget, resolvedPolicies);
+      if (destCaps.hasInvalidPolicy) {
+        return {
+          allowed: false,
+          reason:
+            destCaps.invalidPolicyWarning ??
+            'Política de segurança da unidade de destino inválida (fail-closed).',
+        };
+      }
+      if (destCaps.isLockdown) {
+        return {
+          allowed: false,
+          reason: `Unidade de destino em Lockdown: ${destCaps.lockdownReason}`,
+        };
+      }
+      if (destCaps.effectiveLevel < 2 || !destCaps.canRegisterMovementTypes.Transferência) {
+        return {
+          allowed: false,
+          reason: destCaps.isDefaultPolicy
+            ? 'Unidade de destino sem política explícita que autorize transferências.'
+            : 'Unidade de destino não autoriza recepção de transferências pela política activa.',
+        };
+      }
     }
   }
 

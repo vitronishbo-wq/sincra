@@ -14,7 +14,7 @@
     },
     "Unit": {
       "title": "Unit",
-      "description": "Institutional unit or sub-unit within Angola's 21 provinces.",
+      "description": "Institutional unit or sub-unit within Angola's 21 provinces (Lei n.º 14/24).",
       "type": "object",
       "properties": {
         "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
@@ -28,12 +28,23 @@
             "Moxico", "Moxico Leste", "Namibe", "Uíge", "Zaire"
           ]
         },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "tipoUnidade": {
+          "type": "string",
+          "enum": [
+            "COMANDO_NACIONAL", "COMANDO_PROVINCIAL", "COMANDO_MUNICIPAL",
+            "ESQUADRA", "POSTO_POLICIAL", "OUTRA_UNIDADE"
+          ]
+        },
+        "municipalityId": { "type": "string", "maxLength": 128 },
+        "communeId": { "type": "string", "maxLength": 128 },
         "unidadeSuperiorId": { "type": "string", "maxLength": 128 },
+        "ancestorIds": { "type": "array" },
         "estado": { "type": "string", "enum": ["Ativa", "Inativa"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["nome", "codigo", "provincia", "estado", "createdAt", "updatedAt"]
+      "required": ["nome", "codigo", "provincia", "provinceId", "tipoUnidade", "estado", "updatedAt"]
     },
     "Personnel": {
       "title": "Personnel",
@@ -44,27 +55,111 @@
         "numeroMatricula": { "type": "string", "minLength": 2, "maxLength": 40 },
         "cargo": { "type": "string", "minLength": 2, "maxLength": 100 },
         "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "unidadeAncestorIds": { "type": "array" },
         "estado": { "type": "string", "enum": ["Ativo", "Inativo", "Transferido", "Licença"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["nomeCompleto", "numeroMatricula", "cargo", "unidadeId", "estado", "createdAt", "updatedAt"]
+      "required": ["nomeCompleto", "numeroMatricula", "cargo", "unidadeId", "provinceId", "unidadeAncestorIds", "estado", "updatedAt"]
     },
     "AppUser": {
       "title": "AppUser",
-      "description": "System user profile with RBAC role and unit scope.",
+      "description": "System user profile with 6 territorial RBAC roles and jurisdiction scope.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
         "email": { "type": "string", "minLength": 5, "maxLength": 160 },
-        "role": { "type": "string", "enum": ["Administrador", "Operador", "Auditor"] },
+        "role": {
+          "type": "string",
+          "enum": [
+            "ADMIN_NACIONAL", "ADMIN_PROVINCIAL", "ADMIN_MUNICIPAL",
+            "OPERADOR", "AUDITOR_NACIONAL", "AUDITOR_PROVINCIAL"
+          ]
+        },
         "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scopeType": { "type": "string", "enum": ["NATIONAL", "PROVINCE", "UNIT"] },
+        "scopeMode": { "type": "string", "enum": ["NATIONAL", "SUBTREE", "EXACT"] },
+        "scopeUnitId": { "type": "string", "maxLength": 128 },
+        "provinceIds": { "type": "array" },
+        "unidadeAncestorIds": { "type": "array" },
         "estado": { "type": "string", "enum": ["Ativo", "Bloqueado"] },
+        "status": { "type": "string", "enum": ["Ativo", "Bloqueado"] },
+        "lastAuditLogId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "nome", "email", "role", "unidadeId", "estado", "createdAt", "updatedAt"]
+      "required": ["uid", "nome", "email", "role", "unidadeId", "scopeType", "scopeMode", "estado", "status", "updatedAt"]
+    },
+    "SecurityPolicy": {
+      "title": "SecurityPolicy",
+      "description": "Dynamic sector security level (1-4) and emergency lockdown policy controlled exclusively by ADMIN_NACIONAL.",
+      "type": "object",
+      "properties": {
+        "targetType": { "type": "string", "enum": ["PROVINCE", "UNIT"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "level": { "type": "integer" },
+        "lockdown": { "type": "boolean" },
+        "lockdownReason": { "type": "string", "maxLength": 300 },
+        "allowOfflineMovements": { "type": "boolean" },
+        "allowCrossUnitTransfers": { "type": "boolean" },
+        "allowCsvExport": { "type": "boolean" },
+        "allowPiiView": { "type": "boolean" },
+        "requireDualCheckAbate": { "type": "boolean" },
+        "maxAssignableRole": {
+          "type": "string",
+          "enum": [
+            "ADMIN_NACIONAL", "ADMIN_PROVINCIAL", "ADMIN_MUNICIPAL",
+            "OPERADOR", "AUDITOR_NACIONAL", "AUDITOR_PROVINCIAL"
+          ]
+        },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedByNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "lastAuditLogId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "targetType", "targetId", "targetName", "provinceId", "level", "lockdown",
+        "lockdownReason", "allowOfflineMovements", "allowCrossUnitTransfers", "allowCsvExport",
+        "allowPiiView", "requireDualCheckAbate", "maxAssignableRole",
+        "updatedByUid", "updatedByNome", "lastAuditLogId", "updatedAt"
+      ]
+    },
+    "SecurityIncident": {
+      "title": "SecurityIncident",
+      "description": "Security or patrimonial incident reported in scope and managed/resolved by Central Administration.",
+      "type": "object",
+      "properties": {
+        "titulo": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "descricao": { "type": "string", "minLength": 3, "maxLength": 600 },
+        "categoria": {
+          "type": "string",
+          "enum": ["EXTRAVIO", "VIOLACAO_ACESSO", "DIVERGENCIA_INVENTARIO", "BLOQUEIO_EMERGENCIA", "OUTRO"]
+        },
+        "severidade": { "type": "string", "enum": ["BAIXA", "MEDIA", "ALTA", "CRITICA"] },
+        "estado": { "type": "string", "enum": ["ABERTO", "EM_CONTENCAO", "RESOLVIDO"] },
+        "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "unidadeAncestorIds": { "type": "array" },
+        "assetId": { "type": "string", "maxLength": 128 },
+        "triggeredLockdown": { "type": "boolean" },
+        "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedByNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "resolvedByUid": { "type": "string", "maxLength": 128 },
+        "resolvedByNome": { "type": "string", "maxLength": 120 },
+        "resolucaoNotas": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "titulo", "descricao", "categoria", "severidade", "estado",
+        "unidadeId", "provinceId", "unidadeAncestorIds", "triggeredLockdown",
+        "reportedByUid", "reportedByNome", "resolucaoNotas", "createdAt", "updatedAt"
+      ]
     },
     "Asset": {
       "title": "Asset",
@@ -77,8 +172,11 @@
         "modelo": { "type": "string", "minLength": 1, "maxLength": 80 },
         "dataAquisicao": { "type": "string", "minLength": 4, "maxLength": 32 },
         "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "unidadeAncestorIds": { "type": "array" },
         "responsavelAtualId": { "type": "string", "maxLength": 128 },
         "responsavelAtualNome": { "type": "string", "maxLength": 140 },
+        "piiProtected": { "type": "boolean" },
         "estado": {
           "type": "string",
           "enum": ["Em Arrecadação", "Atribuído", "Em Manutenção", "Abatido", "Extraviado"]
@@ -89,7 +187,8 @@
       },
       "required": [
         "numeroSerie", "categoria", "marca", "modelo", "dataAquisicao",
-        "unidadeId", "responsavelAtualNome", "estado", "observacoes", "createdAt", "updatedAt"
+        "unidadeId", "provinceId", "unidadeAncestorIds", "responsavelAtualNome",
+        "piiProtected", "estado", "observacoes", "updatedAt"
       ]
     },
     "Movement": {
@@ -107,11 +206,14 @@
         "unidadeOrigemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "unidadeDestinoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "unitScopeIds": { "type": "array" },
+        "provinceScopeIds": { "type": "array" },
+        "ancestorScopeIds": { "type": "array" },
         "responsavelRecebedorId": { "type": "string", "maxLength": 128 },
         "responsavelRecebedorNome": { "type": "string", "maxLength": 140 },
         "responsavelRecebedorCargo": { "type": "string", "maxLength": 100 },
         "registadoPorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "registadoPorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "piiProtected": { "type": "boolean" },
         "docReferencia": { "type": "string", "maxLength": 100 },
         "observacoes": { "type": "string", "maxLength": 500 },
         "estadoBemResultante": {
@@ -122,40 +224,55 @@
       },
       "required": [
         "tipo", "dataHora", "bemId", "bemNumeroSerie", "unidadeOrigemId", "unidadeDestinoId",
-        "unitScopeIds", "responsavelRecebedorNome", "responsavelRecebedorCargo",
-        "registadoPorUid", "registadoPorNome", "docReferencia", "observacoes",
-        "estadoBemResultante", "createdAt"
+        "unitScopeIds", "provinceScopeIds", "ancestorScopeIds", "responsavelRecebedorNome",
+        "responsavelRecebedorCargo", "registadoPorUid", "registadoPorNome", "piiProtected",
+        "docReferencia", "observacoes", "estadoBemResultante", "createdAt"
       ]
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Immutable append-only audit log for all administrative and patrimonial operations.",
+      "description": "Immutable append-only audit log for all administrative, security, and patrimonial operations.",
       "type": "object",
       "properties": {
         "acao": {
           "type": "string",
           "enum": [
-            "BOOTSTRAP_ADMIN", "UNIT_CREATE", "UNIT_UPDATE",
+            "BOOTSTRAP_ADMIN", "UNIT_CREATE", "UNIT_UPDATE", "UNIT_MIGRATE",
             "PERSONNEL_CREATE", "PERSONNEL_UPDATE", "USER_PROVISION",
-            "USER_UPDATE", "ASSET_CREATE", "ASSET_UPDATE", "MOVEMENT_REGISTER"
+            "USER_UPDATE", "ASSET_CREATE", "ASSET_UPDATE", "MOVEMENT_REGISTER",
+            "CATALOG_SEED", "MUNICIPALITY_CREATE", "MUNICIPALITY_UPDATE",
+            "COMMUNE_CREATE", "COMMUNE_UPDATE", "POLICY_UPDATE",
+            "SECTOR_LOCKDOWN", "SECTOR_UNLOCK", "INCIDENT_CREATE", "INCIDENT_UPDATE"
           ]
         },
         "entidade": {
           "type": "string",
-          "enum": ["units", "personnel", "users", "inventory", "movements", "system"]
+          "enum": [
+            "units", "personnel", "users", "inventory", "movements",
+            "system", "municipalities", "communes", "security_policies", "incidents"
+          ]
         },
         "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "unidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "unidadeAncestorIds": { "type": "array" },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorNome": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "actorRole": { "type": "string", "enum": ["Administrador", "Operador", "Auditor"] },
+        "actorRole": {
+          "type": "string",
+          "enum": [
+            "ADMIN_NACIONAL", "ADMIN_PROVINCIAL", "ADMIN_MUNICIPAL",
+            "OPERADOR", "AUDITOR_NACIONAL", "AUDITOR_PROVINCIAL"
+          ]
+        },
+        "piiProtected": { "type": "boolean" },
         "resumo": { "type": "string", "minLength": 1, "maxLength": 300 },
         "dataHora": { "type": "string", "minLength": 4, "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "acao", "entidade", "entidadeId", "unidadeId",
-        "actorUid", "actorNome", "actorRole", "resumo", "dataHora", "createdAt"
+        "acao", "entidade", "entidadeId", "unidadeId", "provinceId", "unidadeAncestorIds",
+        "actorUid", "actorNome", "actorRole", "piiProtected", "resumo", "dataHora", "createdAt"
       ]
     }
   },
@@ -175,6 +292,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/AppUser" },
       "description": "Authenticated application users with RBAC roles and unit assignments."
+    },
+    "/security_policies/{policyId}": {
+      "schema": { "$ref": "#/entities/SecurityPolicy" },
+      "description": "Dynamic per-sector security levels (1-4) and emergency lockdowns."
+    },
+    "/incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/SecurityIncident" },
+      "description": "Security and patrimonial incidents monitored centrally."
     },
     "/inventory/{assetId}": {
       "schema": { "$ref": "#/entities/Asset" },
