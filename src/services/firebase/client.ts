@@ -152,13 +152,15 @@ export async function resetFirebaseSessionAndCache(
 export async function testFirestoreConnection(): Promise<'connected' | 'offline' | 'unconfigured'> {
   const services = getFirebaseServices();
   if (!services) return 'unconfigured';
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 'offline';
+  if (!services.auth.currentUser) return 'connected';
 
   try {
-    await getDocFromServer(doc(services.db, 'test', 'connection'));
+    await getDocFromServer(doc(services.db, 'system', 'bootstrap'));
     return 'connected';
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Verifique a configuração do Firebase ou a ligação de rede.');
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (msg.includes('offline') || msg.includes('unavailable')) {
       return 'offline';
     }
     return 'connected';

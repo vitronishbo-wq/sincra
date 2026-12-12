@@ -224,6 +224,9 @@ export function initLiveUpdater(): void {
       updatePending = true;
       notifySafeUpdateWindow();
     },
+    onRegisterError() {
+      // ambiente offline ou sandbox restrito — falha silenciosa sem erro de consola
+    },
   });
 
   const onVisibilityChange = () => {
