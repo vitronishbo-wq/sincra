@@ -11,6 +11,7 @@ import {
 import {
   OFFICIAL_COMMUNES_SEED,
   OFFICIAL_MUNICIPALITIES_SEED,
+  OFFICIAL_PROVINCES_SEED,
   TERRITORIAL_SEED_ORIGIN,
   TERRITORIAL_SEED_VERSION,
   assertValidOfficialCatalogSeed,
@@ -21,13 +22,16 @@ import type {
   Commune,
   CreateCommuneInput,
   CreateMunicipalityInput,
+  CreateProvinceInput,
   ITerritorialCatalogRepository,
   Municipality,
+  Province,
   ProvinceId,
   SnapshotCallbacks,
   TerritorialCatalogLog,
   UpdateCommuneInput,
   UpdateMunicipalityInput,
+  UpdateProvinceInput,
 } from '../../../types';
 import { canManageTerritorialCatalog } from '../../../utils/permissions';
 import { getFirebaseServices } from '../../firebase/client';
@@ -37,12 +41,55 @@ import { appendAuditToBatch, extractSyncMetadata, generateDocId, timestampToIso 
 function assertNationalAdmin(actor: ActorContext): void {
   if (!canManageTerritorialCatalog(actor)) {
     throw new Error(
-      'Gestão do catálogo de Municípios e Comunas restrita ao Administrador Nacional.'
+      'Gestão do catálogo de Províncias, Municípios e Comunas restrita ao Administrador Nacional.'
     );
   }
 }
 
 export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepository = {
+  subscribeProvinces(cb: SnapshotCallbacks<Province>) {
+    const services = getFirebaseServices();
+    if (!services) {
+      cb.onData([]);
+      return () => {};
+    }
+
+    const q = query(collection(services.db, 'provinces'), orderBy('name', 'asc'));
+    return onSnapshot(
+      q,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        const items: Province[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            code: String(data.code ?? '').toUpperCase(),
+            name: String(data.name ?? ''),
+            legacyName: String(data.legacyName ?? data.name ?? ''),
+            capital: String(data.capital ?? ''),
+            region: String(data.region ?? ''),
+            diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+            origem: typeof data.origem === 'string' ? data.origem : undefined,
+            versao: typeof data.versao === 'string' ? data.versao : undefined,
+            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
+            estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+            createdAt: timestampToIso(data.createdAt),
+            updatedAt: timestampToIso(data.updatedAt),
+            syncMeta: extractSyncMetadata(d),
+          };
+        });
+        cb.onData(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'provinces', services.auth);
+        } catch (wrapped) {
+          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  },
+
   subscribeMunicipalities(cb: SnapshotCallbacks<Municipality>) {
     const services = getFirebaseServices();
     if (!services) {
@@ -132,7 +179,10 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
       return () => {};
     }
 
-    const q = query(collection(services.db, 'territorial_catalog_logs'), orderBy('createdAt', 'desc'));
+    const q = query(
+      collection(services.db, 'territorial_catalog_logs'),
+      orderBy('createdAt', 'desc')
+    );
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
@@ -172,6 +222,139 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
         }
       }
     );
+  },
+
+  async createProvince(input: CreateProvinceInput, actor: ActorContext): Promise<string> {
+    assertNationalAdmin(actor);
+    const services = getFirebaseServices();
+    if (!services) throw new Error('Firebase não configurado.');
+
+    const cleanName = input.name.trim();
+    const cleanCode = input.code.trim().toUpperCase();
+    const cleanCapital = input.capital.trim();
+    const cleanRegion = input.region.trim();
+    const cleanDiploma = input.diplomaReferencia.trim();
+    if (!cleanName || cleanCode.length < 2 || !cleanCapital || !cleanDiploma) {
+      throw new Error('Preencha nome, código (2-5 letras), capital e diploma legal da província.');
+    }
+
+    const provId = input.id?.trim()
+      ? slugifyTerritorialPart(input.id)
+      : slugifyTerritorialPart(cleanName);
+    const legacyName = (input.legacyName?.trim() || cleanName).slice(0, 80);
+    const logId = generateDocId('catlog');
+    const nowIso = new Date().toISOString();
+    const batch = writeBatch(services.db);
+
+    try {
+      const origem = input.origem?.trim() || TERRITORIAL_SEED_ORIGIN;
+      const versao = input.versao?.trim() || TERRITORIAL_SEED_VERSION;
+
+      batch.set(doc(services.db, 'provinces', provId), {
+        code: cleanCode,
+        name: cleanName,
+        legacyName,
+        capital: cleanCapital,
+        region: cleanRegion || 'Nacional',
+        diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
+        estado: input.estado,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(services.db, 'territorial_catalog_logs', logId), {
+        acao: 'PROVINCE_CREATE',
+        entidade: 'provinces',
+        entidadeId: provId,
+        provinceId: provId,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        diplomaReferencia: cleanDiploma,
+        origem,
+        versao,
+        dataImportacao: nowIso,
+        resumo: `Província oficial registada: ${cleanName} [${cleanCode}] (${cleanDiploma})`,
+        dataHora: nowIso,
+        createdAt: serverTimestamp(),
+      });
+
+      appendAuditToBatch(services.db, batch, {
+        acao: 'PROVINCE_CREATE',
+        entidade: 'provinces',
+        entidadeId: provId,
+        unidadeId: actor.unidadeId,
+        provinceId: provId,
+        actor,
+        resumo: `Catálogo territorial: província ${cleanName} (${cleanDiploma})`,
+      });
+
+      await batch.commit();
+      return provId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `provinces/${provId}`, services.auth);
+    }
+  },
+
+  async updateProvince(input: UpdateProvinceInput, actor: ActorContext): Promise<void> {
+    assertNationalAdmin(actor);
+    const services = getFirebaseServices();
+    if (!services) throw new Error('Firebase não configurado.');
+
+    const cleanName = input.name.trim();
+    const cleanCode = input.code.trim().toUpperCase();
+    const cleanCapital = input.capital.trim();
+    const cleanRegion = input.region.trim();
+    const cleanDiploma = input.diplomaReferencia.trim();
+    if (!cleanName || cleanCode.length < 2 || !cleanCapital || !cleanDiploma) {
+      throw new Error('Preencha nome, código, capital e diploma legal da província.');
+    }
+
+    const logId = generateDocId('catlog');
+    const nowIso = new Date().toISOString();
+    const batch = writeBatch(services.db);
+
+    try {
+      batch.update(doc(services.db, 'provinces', input.id), {
+        code: cleanCode,
+        name: cleanName,
+        legacyName: (input.legacyName?.trim() || cleanName).slice(0, 80),
+        capital: cleanCapital,
+        region: cleanRegion || 'Nacional',
+        diplomaReferencia: cleanDiploma,
+        estado: input.estado,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(services.db, 'territorial_catalog_logs', logId), {
+        acao: 'PROVINCE_UPDATE',
+        entidade: 'provinces',
+        entidadeId: input.id,
+        provinceId: input.id,
+        actorUid: actor.uid,
+        actorRole: actor.role,
+        diplomaReferencia: cleanDiploma,
+        resumo: `Província actualizada: ${cleanName} (${input.estado} · ${cleanDiploma})`,
+        dataHora: nowIso,
+        createdAt: serverTimestamp(),
+      });
+
+      appendAuditToBatch(services.db, batch, {
+        acao: 'PROVINCE_UPDATE',
+        entidade: 'provinces',
+        entidadeId: input.id,
+        unidadeId: actor.unidadeId,
+        provinceId: input.id,
+        actor,
+        resumo: `Catálogo territorial: província ${cleanName} (${input.estado})`,
+      });
+
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `provinces/${input.id}`, services.auth);
+    }
   },
 
   async createMunicipality(input: CreateMunicipalityInput, actor: ActorContext): Promise<string> {
@@ -413,7 +596,7 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
 
   async seedOfficialCatalog(
     actor: ActorContext
-  ): Promise<{ municipalities: number; communes: number }> {
+  ): Promise<{ provinces: number; municipalities: number; communes: number }> {
     assertNationalAdmin(actor);
     assertValidOfficialCatalogSeed();
 
@@ -422,13 +605,27 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
 
     try {
       const nowIso = new Date().toISOString();
-      const [existingMunsSnap, existingComsSnap] = await Promise.all([
+      const [existingProvsSnap, existingMunsSnap, existingComsSnap] = await Promise.all([
+        getDocs(collection(services.db, 'provinces')),
         getDocs(collection(services.db, 'municipalities')),
         getDocs(collection(services.db, 'communes')),
       ]);
 
+      const existingProvsMap = new Map(existingProvsSnap.docs.map((d) => [d.id, d.data()]));
       const existingMunsMap = new Map(existingMunsSnap.docs.map((d) => [d.id, d.data()]));
       const existingComsMap = new Map(existingComsSnap.docs.map((d) => [d.id, d.data()]));
+
+      const missingProvs = OFFICIAL_PROVINCES_SEED.filter((p) => !existingProvsMap.has(p.id));
+      const metadataBackfillProvs = OFFICIAL_PROVINCES_SEED.filter((p) => {
+        const existing = existingProvsMap.get(p.id);
+        return (
+          existing &&
+          (existing.versao !== TERRITORIAL_SEED_VERSION ||
+            !existing.origem ||
+            !existing.dataImportacao ||
+            !existing.diplomaReferencia)
+        );
+      });
 
       const missingMuns = OFFICIAL_MUNICIPALITIES_SEED.filter((m) => !existingMunsMap.has(m.id));
       const metadataBackfillMuns = OFFICIAL_MUNICIPALITIES_SEED.filter((m) => {
@@ -454,6 +651,45 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
 
       const operations: Array<() => Promise<void>> = [];
       const CHUNK_SIZE = 400;
+
+      if (missingProvs.length > 0) {
+        operations.push(async () => {
+          const batch = writeBatch(services.db);
+          for (const prov of missingProvs) {
+            batch.set(doc(services.db, 'provinces', prov.id), {
+              code: prov.code,
+              name: prov.name,
+              legacyName: prov.legacyName,
+              capital: prov.capital,
+              region: prov.region,
+              diplomaReferencia: prov.diplomaReferencia ?? 'Lei n.º 14/24',
+              origem: prov.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: prov.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
+              estado: prov.estado ?? 'Ativo',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        });
+      }
+
+      if (metadataBackfillProvs.length > 0) {
+        operations.push(async () => {
+          const batch = writeBatch(services.db);
+          for (const prov of metadataBackfillProvs) {
+            batch.update(doc(services.db, 'provinces', prov.id), {
+              diplomaReferencia: prov.diplomaReferencia ?? 'Lei n.º 14/24',
+              origem: prov.origem ?? TERRITORIAL_SEED_ORIGIN,
+              versao: prov.versao ?? TERRITORIAL_SEED_VERSION,
+              dataImportacao: nowIso,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
+        });
+      }
 
       for (let i = 0; i < missingMuns.length; i += CHUNK_SIZE) {
         const chunk = missingMuns.slice(i, i + CHUNK_SIZE);
@@ -536,6 +772,8 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
       }
 
       if (
+        missingProvs.length > 0 ||
+        metadataBackfillProvs.length > 0 ||
         missingMuns.length > 0 ||
         missingComs.length > 0 ||
         metadataBackfillMuns.length > 0 ||
@@ -545,7 +783,7 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
         const logId = generateDocId('catlog');
         logBatch.set(doc(services.db, 'territorial_catalog_logs', logId), {
           acao: 'CATALOG_SEED',
-          entidade: 'municipalities',
+          entidade: 'provinces',
           entidadeId: 'lei_14_24',
           provinceId: 'luanda',
           actorUid: actor.uid,
@@ -554,25 +792,29 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
           origem: TERRITORIAL_SEED_ORIGIN,
           versao: TERRITORIAL_SEED_VERSION,
           dataImportacao: nowIso,
-          resumo: `Carga oficial Lei 14/24 (v${TERRITORIAL_SEED_VERSION}): +${missingMuns.length} municípios, +${missingComs.length} comunas`,
+          resumo: `Carga oficial Lei 14/24 (v${TERRITORIAL_SEED_VERSION}): +${missingProvs.length} províncias, +${missingMuns.length} municípios, +${missingComs.length} comunas`,
           dataHora: nowIso,
           createdAt: serverTimestamp(),
         });
         appendAuditToBatch(services.db, logBatch, {
           acao: 'CATALOG_SEED',
-          entidade: 'municipalities',
+          entidade: 'provinces',
           entidadeId: 'lei_14_24',
           unidadeId: actor.unidadeId,
           provinceId: 'luanda',
           actor,
-          resumo: `Sementeira oficial Lei 14/24 (${TERRITORIAL_SEED_VERSION}): ${missingMuns.length} municípios e ${missingComs.length} comunas`,
+          resumo: `Sementeira oficial Lei 14/24 (${TERRITORIAL_SEED_VERSION}): ${missingProvs.length} províncias, ${missingMuns.length} municípios e ${missingComs.length} comunas`,
         });
         await logBatch.commit();
       }
 
-      return { municipalities: missingMuns.length, communes: missingComs.length };
+      return {
+        provinces: missingProvs.length,
+        municipalities: missingMuns.length,
+        communes: missingComs.length,
+      };
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'municipalities/seed', services.auth);
+      handleFirestoreError(error, OperationType.WRITE, 'provinces/seed', services.auth);
     }
   },
 };

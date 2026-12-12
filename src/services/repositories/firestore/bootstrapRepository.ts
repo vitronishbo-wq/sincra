@@ -1,5 +1,11 @@
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { normalizeProvinceId, provinceIdToLegacyName } from '../../../data/angolaGeography';
+import {
+  OFFICIAL_PROVINCES_SEED,
+  TERRITORIAL_SEED_ORIGIN,
+  TERRITORIAL_SEED_VERSION,
+  normalizeProvinceId,
+  provinceIdToLegacyName,
+} from '../../../data/angolaGeography';
 import type { BootstrapAdminInput, BootstrapStatus, IBootstrapRepository } from '../../../types';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
@@ -33,19 +39,40 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
     const firstUnitId = generateDocId('unit');
     const provinceId = normalizeProvinceId(input.provincia);
     const provincia = provinceIdToLegacyName(provinceId);
+    const seedProv =
+      OFFICIAL_PROVINCES_SEED.find((p) => p.id === provinceId) ?? OFFICIAL_PROVINCES_SEED[4];
+    const nowIso = new Date().toISOString();
     const batch = writeBatch(services.db);
 
     try {
+      batch.set(doc(services.db, 'provinces', provinceId), {
+        code: seedProv.code,
+        name: seedProv.name,
+        legacyName: seedProv.legacyName,
+        capital: seedProv.capital,
+        region: seedProv.region,
+        diplomaReferencia: seedProv.diplomaReferencia ?? 'Lei n.º 14/24',
+        origem: TERRITORIAL_SEED_ORIGIN,
+        versao: TERRITORIAL_SEED_VERSION,
+        dataImportacao: nowIso,
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
       batch.set(doc(services.db, 'units', firstUnitId), {
         nome: input.unidadeNome.trim(),
         codigo: input.unidadeCodigo.trim().toUpperCase(),
         provincia,
         provinceId,
         tipoUnidade: 'COMANDO_NACIONAL',
+        branchType: 'DELEGACAO_MININT',
         municipalityId: null,
         communeId: null,
         unidadeSuperiorId: null,
         ancestorIds: [],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
         coordenadas: null,
         estado: 'Ativa',
         createdAt: serverTimestamp(),

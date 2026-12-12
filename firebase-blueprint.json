@@ -12,34 +12,69 @@
       },
       "required": ["initialized", "firstAdminUid", "firstUnitId", "createdAt"]
     },
+    "Province": {
+      "title": "Province",
+      "description": "Dynamic territorial province catalog record (Lei n.º 14/24 — 21 provinces).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 8 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "legacyName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "capital": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "region": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "diplomaReferencia": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "origem": { "type": "string" },
+        "versao": { "type": "string" },
+        "dataImportacao": { "type": "string" },
+        "estado": { "type": "string", "enum": ["Ativo", "Inativo"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "legacyName", "capital", "region", "diplomaReferencia", "estado", "createdAt", "updatedAt"]
+    },
+    "SectorEsquadraIndex": {
+      "title": "SectorEsquadraIndex",
+      "description": "Deterministic count of active ESQUADRA units per municipality for enforcing POSTO_POLICIAL exception.",
+      "type": "object",
+      "properties": {
+        "municipalityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "activeEsquadraIds": { "type": "array" },
+        "activeCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["municipalityId", "provinceId", "activeEsquadraIds", "activeCount", "updatedAt"]
+    },
     "Unit": {
       "title": "Unit",
-      "description": "Institutional unit or sub-unit within Angola's 21 provinces (Lei n.º 14/24).",
+      "description": "Institutional unit or sub-unit within dynamic provinces (Lei n.º 14/24 & Dec. Exec. 487/18).",
       "type": "object",
       "properties": {
         "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
         "codigo": { "type": "string", "minLength": 2, "maxLength": 32 },
-        "provincia": {
-          "type": "string",
-          "enum": [
-            "Bengo", "Benguela", "Bié", "Cabinda", "Cuando", "Cubango",
-            "Cuanza Norte", "Cuanza Sul", "Cunene", "Huambo", "Huíla",
-            "Icolo e Bengo", "Luanda", "Lunda Norte", "Lunda Sul", "Malanje",
-            "Moxico", "Moxico Leste", "Namibe", "Uíge", "Zaire"
-          ]
-        },
+        "provincia": { "type": "string", "minLength": 2, "maxLength": 80 },
         "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
         "tipoUnidade": {
           "type": "string",
           "enum": [
-            "COMANDO_NACIONAL", "COMANDO_PROVINCIAL", "COMANDO_MUNICIPAL",
-            "ESQUADRA", "POSTO_POLICIAL", "OUTRA_UNIDADE"
+            "COMANDO_NACIONAL", "COMANDO_PROVINCIAL", "DIRECCAO_PROVINCIAL",
+            "COMANDO_MUNICIPAL", "ESQUADRA", "POSTO_POLICIAL",
+            "PROTECCAO_CIVIL", "UNIDADE_EXECUTIVA", "OUTRA_UNIDADE"
+          ]
+        },
+        "branchType": {
+          "type": "string",
+          "enum": [
+            "DELEGACAO_MININT", "PNA", "SIC", "SME",
+            "SERVICO_PENITENCIARIO", "SPCB", "SEGURANCA_PRIVADA", "OUTRO"
           ]
         },
         "municipalityId": { "type": "string", "maxLength": 128 },
         "communeId": { "type": "string", "maxLength": 128 },
         "unidadeSuperiorId": { "type": "string", "maxLength": 128 },
         "ancestorIds": { "type": "array" },
+        "jurisdictionCommandId": { "type": "string", "maxLength": 128 },
+        "delegacaoMunicipalId": { "type": "string", "maxLength": 128 },
         "estado": { "type": "string", "enum": ["Ativa", "Inativa"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -131,14 +166,14 @@
     },
     "SecurityIncident": {
       "title": "SecurityIncident",
-      "description": "Security or patrimonial incident reported in scope and managed/resolved by Central Administration.",
+      "description": "Security or patrimonial incident reported in scope with organic routing metadata.",
       "type": "object",
       "properties": {
         "titulo": { "type": "string", "minLength": 3, "maxLength": 140 },
         "descricao": { "type": "string", "minLength": 3, "maxLength": 600 },
         "categoria": {
           "type": "string",
-          "enum": ["EXTRAVIO", "VIOLACAO_ACESSO", "DIVERGENCIA_INVENTARIO", "BLOQUEIO_EMERGENCIA", "OUTRO"]
+          "enum": ["EXTRAVIO", "ROUBO", "VIOLACAO_ACESSO", "DIVERGENCIA_INVENTARIO", "BLOQUEIO_EMERGENCIA", "OUTRO"]
         },
         "severidade": { "type": "string", "enum": ["BAIXA", "MEDIA", "ALTA", "CRITICA"] },
         "estado": { "type": "string", "enum": ["ABERTO", "EM_CONTENCAO", "RESOLVIDO"] },
@@ -147,6 +182,10 @@
         "unidadeAncestorIds": { "type": "array" },
         "assetId": { "type": "string", "maxLength": 128 },
         "triggeredLockdown": { "type": "boolean" },
+        "primaryDiligenceUnitId": { "type": "string", "maxLength": 128 },
+        "technicalKnowledgeUnitId": { "type": "string", "maxLength": 128 },
+        "technicalKnowledgeStatus": { "type": "string", "enum": ["NAO_APLICAVEL", "ENCAMINHADO", "PENDENTE_DIRECCAO"] },
+        "unitBranchType": { "type": "string" },
         "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "reportedByNome": { "type": "string", "minLength": 1, "maxLength": 120 },
         "resolvedByUid": { "type": "string", "maxLength": 128 },
@@ -159,6 +198,33 @@
         "titulo", "descricao", "categoria", "severidade", "estado",
         "unidadeId", "provinceId", "unidadeAncestorIds", "triggeredLockdown",
         "reportedByUid", "reportedByNome", "resolucaoNotas", "createdAt", "updatedAt"
+      ]
+    },
+    "IncidentRouting": {
+      "title": "IncidentRouting",
+      "description": "Idempotent organic routing document (ID=incidentId) separating municipal primary diligence and read-only technical knowledge.",
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string" },
+        "categoria": { "type": "string", "enum": ["EXTRAVIO", "ROUBO"] },
+        "severidade": { "type": "string", "enum": ["BAIXA", "MEDIA", "ALTA", "CRITICA"] },
+        "estado": { "type": "string", "enum": ["ABERTO", "EM_CONTENCAO", "RESOLVIDO"] },
+        "sourceUnitId": { "type": "string" },
+        "provinceId": { "type": "string" },
+        "branchType": { "type": "string" },
+        "primaryDiligenceUnitId": { "type": "string" },
+        "technicalKnowledgeUnitId": { "type": "string" },
+        "technicalKnowledgeStatus": { "type": "string", "enum": ["ENCAMINHADO", "PENDENTE_DIRECCAO"] },
+        "requiresCentralSupervision": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "incidentId", "categoria", "severidade", "estado",
+        "sourceUnitId", "provinceId", "branchType",
+        "primaryDiligenceUnitId", "technicalKnowledgeStatus",
+        "requiresCentralSupervision", "createdByUid", "createdAt", "updatedAt"
       ]
     },
     "Asset": {
@@ -237,10 +303,11 @@
         "acao": {
           "type": "string",
           "enum": [
-            "BOOTSTRAP_ADMIN", "UNIT_CREATE", "UNIT_UPDATE", "UNIT_MIGRATE",
+            "BOOTSTRAP_ADMIN", "UNIT_CREATE", "UNIT_UPDATE", "UNIT_REPARENT", "UNIT_MIGRATE",
             "PERSONNEL_CREATE", "PERSONNEL_UPDATE", "USER_PROVISION",
             "USER_UPDATE", "ASSET_CREATE", "ASSET_UPDATE", "MOVEMENT_REGISTER",
-            "CATALOG_SEED", "MUNICIPALITY_CREATE", "MUNICIPALITY_UPDATE",
+            "CATALOG_SEED", "PROVINCE_CREATE", "PROVINCE_UPDATE",
+            "MUNICIPALITY_CREATE", "MUNICIPALITY_UPDATE",
             "COMMUNE_CREATE", "COMMUNE_UPDATE", "POLICY_UPDATE",
             "SECTOR_LOCKDOWN", "SECTOR_UNLOCK", "INCIDENT_CREATE", "INCIDENT_UPDATE"
           ]
@@ -249,7 +316,8 @@
           "type": "string",
           "enum": [
             "units", "personnel", "users", "inventory", "movements",
-            "system", "municipalities", "communes", "security_policies", "incidents"
+            "system", "provinces", "municipalities", "communes",
+            "security_policies", "incidents", "incident_routings"
           ]
         },
         "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -281,6 +349,14 @@
       "schema": { "$ref": "#/entities/SystemBootstrap" },
       "description": "Singleton bootstrap lock document."
     },
+    "/provinces/{provinceId}": {
+      "schema": { "$ref": "#/entities/Province" },
+      "description": "Dynamic territorial provinces catalog (Lei n.º 14/24)."
+    },
+    "/sector_esquadra_index/{munId}": {
+      "schema": { "$ref": "#/entities/SectorEsquadraIndex" },
+      "description": "Deterministic count of active ESQUADRA units per municipality."
+    },
     "/units/{unitId}": {
       "schema": { "$ref": "#/entities/Unit" },
       "description": "Institutional units and sub-units."
@@ -300,6 +376,10 @@
     "/incidents/{incidentId}": {
       "schema": { "$ref": "#/entities/SecurityIncident" },
       "description": "Security and patrimonial incidents monitored centrally."
+    },
+    "/incident_routings/{routingId}": {
+      "schema": { "$ref": "#/entities/IncidentRouting" },
+      "description": "Idempotent routing notices (1st diligence & read-only technical knowledge)."
     },
     "/inventory/{assetId}": {
       "schema": { "$ref": "#/entities/Asset" },

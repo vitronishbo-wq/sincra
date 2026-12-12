@@ -61,13 +61,69 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         createdAt: serverTimestamp(),
       });
 
+      await setDoc(doc(db, 'provinces', 'luanda'), {
+        code: 'LDA',
+        name: 'Luanda',
+        legacyName: 'Luanda',
+        capital: 'Ingombota',
+        region: 'Litoral Norte',
+        diplomaReferencia: 'Lei n.º 14/24 (Anexo V)',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-01-01T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'provinces', 'benguela'), {
+        code: 'BGU',
+        name: 'Benguela',
+        legacyName: 'Benguela',
+        capital: 'Benguela',
+        region: 'Centro Litoral',
+        diplomaReferencia: 'Lei n.º 14/24 (Anexo XII)',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-01-01T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
       await setDoc(doc(db, 'municipalities', 'luanda__ingombota'), {
         provinceId: 'luanda',
         name: 'Ingombota',
         isProvincialSeat: true,
         diplomaReferencia: 'Lei n.º 14/24',
         origem: 'Lei n.º 14/24 (D.R. I Série)',
-        versao: '2024.14.1',
+        versao: '2024.14.2',
+        dataImportacao: '2025-01-01T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'municipalities', 'luanda__cazenga'), {
+        provinceId: 'luanda',
+        name: 'Cazenga',
+        isProvincialSeat: false,
+        diplomaReferencia: 'Lei n.º 14/24',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-01-01T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'municipalities', 'benguela__benguela'), {
+        provinceId: 'benguela',
+        name: 'Benguela',
+        isProvincialSeat: true,
+        diplomaReferencia: 'Lei n.º 14/24',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
         dataImportacao: '2025-01-01T00:00:00Z',
         estado: 'Ativo',
         createdAt: serverTimestamp(),
@@ -106,19 +162,49 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         updatedAt: serverTimestamp(),
       });
 
+      await setDoc(doc(db, 'units', 'unit-mun-ingombota'), {
+        nome: 'Comando Municipal da Ingombota',
+        codigo: 'CMI-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        branchType: 'DELEGACAO_MININT',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a',
+        ancestorIds: ['unit-nac', 'unit-a'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
       await setDoc(doc(db, 'units', 'unit-a1'), {
         nome: '1ª Esquadra Ingombota',
         codigo: 'ESQ-01',
         provincia: 'Luanda',
         provinceId: 'luanda',
         tipoUnidade: 'ESQUADRA',
+        branchType: 'PNA',
         municipalityId: 'luanda__ingombota',
         communeId: null,
-        unidadeSuperiorId: 'unit-a',
-        ancestorIds: ['unit-nac', 'unit-a'],
+        unidadeSuperiorId: 'unit-mun-ingombota',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
         coordenadas: null,
         estado: 'Ativa',
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'sector_esquadra_index', 'luanda__ingombota'), {
+        municipalityId: 'luanda__ingombota',
+        provinceId: 'luanda',
+        activeEsquadraIds: ['unit-a1'],
+        activeCount: 1,
         updatedAt: serverTimestamp(),
       });
 
@@ -206,7 +292,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         scopeMode: 'EXACT',
         scopeUnitId: 'unit-a1',
         provinceIds: ['luanda'],
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         estado: 'Ativo',
         status: 'Ativo',
         createdAt: serverTimestamp(),
@@ -274,7 +360,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         scopeMode: 'EXACT',
         scopeUnitId: 'unit-a1',
         provinceIds: ['luanda'],
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         estado: 'Ativo',
         status: 'Inativo',
         createdAt: serverTimestamp(),
@@ -308,7 +394,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         dataAquisicao: '2025-01-10',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelAtualId: null,
         responsavelAtualNome: 'Arrecadação',
         piiProtected: true,
@@ -341,7 +427,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         entityId: 'asset-a1',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelNome: 'Agente João',
         responsavelCargo: 'Operacional',
         registadoPorNome: 'Operador A1',
@@ -359,7 +445,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         unidadeDestinoId: 'unit-a1',
         unitScopeIds: ['unit-a1'],
         provinceScopeIds: ['luanda'],
-        ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelRecebedorId: null,
         responsavelRecebedorNome: 'Arrecadação',
         responsavelRecebedorCargo: '',
@@ -378,7 +464,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         entidadeId: 'asset-a1',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         actorUid: 'admin-nac',
         actorNome: 'Atribuído (Ref. Protegida)',
         actorRole: 'ADMIN_NACIONAL',
@@ -795,20 +881,30 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     await assertSucceeds(getDocs(query(collection(opDb, 'movements'), where('unitScopeIds', 'array-contains', 'unit-a1'), orderBy('createdAt', 'desc'))));
     await assertSucceeds(getDocs(query(collection(opDb, 'movements'), where('unidadeOrigemId', '==', 'unit-a1'))));
 
-    // Migração compatível de unidade legada pelo ADMIN_NACIONAL
-    await assertSucceeds(
-      updateDoc(doc(nacDb, 'units', 'unit-legacy'), {
-        provincia: 'Luanda',
-        provinceId: 'luanda',
-        tipoUnidade: 'ESQUADRA',
-        municipalityId: 'luanda__ingombota',
-        communeId: null,
-        unidadeSuperiorId: 'unit-a',
-        ancestorIds: ['unit-nac', 'unit-a'],
-        coordenadas: null,
-        updatedAt: serverTimestamp(),
-      })
-    );
+    // Migração compatível de unidade legada pelo ADMIN_NACIONAL (com sincronia de sector_esquadra_index)
+    const migrateBatch = writeBatch(nacDb);
+    migrateBatch.update(doc(nacDb, 'units', 'unit-legacy'), {
+      provincia: 'Luanda',
+      provinceId: 'luanda',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'luanda__ingombota',
+      communeId: null,
+      unidadeSuperiorId: 'unit-mun-ingombota',
+      ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+      jurisdictionCommandId: 'unit-mun-ingombota',
+      delegacaoMunicipalId: 'unit-mun-ingombota',
+      coordenadas: null,
+      updatedAt: serverTimestamp(),
+    });
+    migrateBatch.set(doc(nacDb, 'sector_esquadra_index', 'luanda__ingombota'), {
+      municipalityId: 'luanda__ingombota',
+      provinceId: 'luanda',
+      activeEsquadraIds: ['unit-a1', 'unit-legacy'],
+      activeCount: 2,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(migrateBatch.commit());
   });
 
   it('rejeita adulteração de ancestorIds em /units e valida competência em origem/destino de movimentações', async () => {
@@ -868,23 +964,33 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     const nacDb = adminDb;
     const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
 
-    await assertSucceeds(
-      setDoc(doc(provDb, 'units', 'unit-lda-ok'), {
-        nome: 'Esquadra Maianga',
-        codigo: 'EM-01',
-        provincia: 'Luanda',
-        provinceId: 'luanda',
-        tipoUnidade: 'ESQUADRA',
-        municipalityId: 'luanda__ingombota',
-        communeId: null,
-        unidadeSuperiorId: 'unit-a',
-        ancestorIds: ['unit-nac', 'unit-a'],
-        coordenadas: null,
-        estado: 'Ativa',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+    const createMaiangaBatch = writeBatch(provDb);
+    createMaiangaBatch.set(doc(provDb, 'units', 'unit-lda-ok'), {
+      nome: 'Esquadra Maianga',
+      codigo: 'EM-01',
+      provincia: 'Luanda',
+      provinceId: 'luanda',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'luanda__ingombota',
+      communeId: null,
+      unidadeSuperiorId: 'unit-mun-ingombota',
+      ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+      jurisdictionCommandId: 'unit-mun-ingombota',
+      delegacaoMunicipalId: 'unit-mun-ingombota',
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createMaiangaBatch.set(doc(provDb, 'sector_esquadra_index', 'luanda__ingombota'), {
+      municipalityId: 'luanda__ingombota',
+      provinceId: 'luanda',
+      activeEsquadraIds: ['unit-a1', 'unit-lda-ok'],
+      activeCount: 2,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(createMaiangaBatch.commit());
 
     await assertSucceeds(
       setDoc(doc(provDb, 'users', 'op-prov-created'), {
@@ -897,7 +1003,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         scopeMode: 'EXACT',
         scopeUnitId: 'unit-a1',
         provinceIds: ['luanda'],
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         estado: 'Ativo',
         status: 'Ativo',
         createdAt: serverTimestamp(),
@@ -950,7 +1056,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a',
       unitScopeIds: ['unit-a1', 'unit-a'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
       responsavelRecebedorCargo: '',
@@ -964,23 +1070,33 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     });
     await assertSucceeds(validMovBatch.commit());
 
-    await assertSucceeds(
-      setDoc(doc(nacDb, 'units', 'unit-valid-nac'), {
-        nome: '2ª Esquadra Ingombota',
-        codigo: 'ESQ-02',
-        provincia: 'Luanda',
-        provinceId: 'luanda',
-        tipoUnidade: 'ESQUADRA',
-        municipalityId: 'luanda__ingombota',
-        communeId: null,
-        unidadeSuperiorId: 'unit-a',
-        ancestorIds: ['unit-nac', 'unit-a'],
-        coordenadas: null,
-        estado: 'Ativa',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+    const createValidNacBatch = writeBatch(nacDb);
+    createValidNacBatch.set(doc(nacDb, 'units', 'unit-valid-nac'), {
+      nome: '2ª Esquadra Ingombota',
+      codigo: 'ESQ-02',
+      provincia: 'Luanda',
+      provinceId: 'luanda',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'luanda__ingombota',
+      communeId: null,
+      unidadeSuperiorId: 'unit-mun-ingombota',
+      ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+      jurisdictionCommandId: 'unit-mun-ingombota',
+      delegacaoMunicipalId: 'unit-mun-ingombota',
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    createValidNacBatch.set(doc(nacDb, 'sector_esquadra_index', 'luanda__ingombota'), {
+      municipalityId: 'luanda__ingombota',
+      provinceId: 'luanda',
+      activeEsquadraIds: ['unit-a1', 'unit-lda-ok', 'unit-valid-nac'],
+      activeCount: 3,
+      updatedAt: serverTimestamp(),
+    });
+    await assertSucceeds(createValidNacBatch.commit());
   });
 
   it('Ponto 6a: restringe escrita em /security_policies a ADMIN_NACIONAL com registo atómico em audit_logs', async () => {
@@ -1118,7 +1234,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         dataAquisicao: '2025-02-12',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelAtualId: null,
         responsavelAtualNome: 'Arrecadação',
         piiProtected: true,
@@ -1140,7 +1256,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         scopeMode: 'EXACT',
         scopeUnitId: 'unit-a1',
         provinceIds: ['luanda'],
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         estado: 'Ativo',
         status: 'Ativo',
         createdAt: serverTimestamp(),
@@ -1162,7 +1278,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Arrecadação',
       responsavelRecebedorCargo: '',
@@ -1186,7 +1302,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         estado: 'ABERTO',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         assetId: 'asset-a1',
         triggeredLockdown: true,
         reportedByUid: 'op-a1',
@@ -1208,7 +1324,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       estado: 'ABERTO',
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       assetId: 'asset-a1',
       triggeredLockdown: false,
       reportedByUid: 'op-a1',
@@ -1225,7 +1341,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       entidadeId: 'inc-ok-1',
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       actorUid: 'op-a1',
       actorNome: 'Operador A1',
       actorRole: 'OPERADOR',
@@ -1324,7 +1440,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         dataAquisicao: '2025-02-12',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelAtualId: null,
         responsavelAtualNome: 'Arrecadação',
         piiProtected: true,
@@ -1349,7 +1465,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Agente A',
       responsavelRecebedorCargo: 'Agente',
@@ -1379,7 +1495,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Oficina',
       responsavelRecebedorCargo: '',
@@ -1420,7 +1536,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a',
       unitScopeIds: ['unit-a1', 'unit-a'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Arrecadação',
       responsavelRecebedorCargo: '',
@@ -1448,7 +1564,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Comissão Abate',
       responsavelRecebedorCargo: '',
@@ -1488,7 +1604,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Comissão',
       responsavelRecebedorCargo: '',
@@ -1517,7 +1633,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Comissão Abate',
       responsavelRecebedorCargo: '',
@@ -1560,7 +1676,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     transferOkBatch.update(doc(provDb, 'inventory', 'asset-a'), {
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       estado: 'Atribuído',
       updatedAt: serverTimestamp(),
     });
@@ -1573,7 +1689,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a', 'unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Arrecadação A1',
       responsavelRecebedorCargo: '',
@@ -1625,7 +1741,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       entidadeId: 'unit_unit-a1',
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       actorUid: 'admin-nac',
       actorNome: 'Atribuído (Ref. Protegida)',
       actorRole: 'ADMIN_NACIONAL',
@@ -1668,7 +1784,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
       responsavelRecebedorCargo: 'Cargo Protegido',
@@ -1686,7 +1802,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       entidadeId: 'mov-offline-replayed',
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       actorUid: 'op-a1',
       actorNome: 'Atribuído (Ref. Protegida)',
       actorRole: 'OPERADOR',
@@ -1767,7 +1883,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     asymTransferBatch.update(doc(provDb, 'inventory', 'asset-a'), {
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       estado: 'Atribuído',
       updatedAt: serverTimestamp(),
     });
@@ -1780,7 +1896,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a', 'unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
       responsavelRecebedorCargo: '',
@@ -1825,7 +1941,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Oficina',
       responsavelRecebedorCargo: '',
@@ -1863,7 +1979,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         municipalityId: 'luanda__ingombota',
         communeId: null,
         unidadeSuperiorId: 'unit-a1',
-        ancestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         coordenadas: null,
         estado: 'Ativa',
         createdAt: serverTimestamp(),
@@ -1888,7 +2004,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
         dataAquisicao: '2025-02-15',
         unidadeId: 'unit-a1',
         provinceId: 'luanda',
-        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
         responsavelAtualId: null,
         responsavelAtualNome: 'Arrecadação',
         piiProtected: true,
@@ -1922,7 +2038,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Comissão de Abate',
       responsavelRecebedorCargo: '',
@@ -1941,7 +2057,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     absentPolicyTransferBatch.update(doc(provDb, 'inventory', 'asset-a'), {
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       estado: 'Atribuído',
       updatedAt: serverTimestamp(),
     });
@@ -1954,7 +2070,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a', 'unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
       responsavelRecebedorCargo: '',
@@ -1971,12 +2087,12 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     // 4g. Política Nível 4 com requireDualCheckAbate=false rejeitada na escrita por ADMIN_NACIONAL e bloqueada em Abate
     const badLevel4Batch = writeBatch(nacDb);
     badLevel4Batch.set(doc(nacDb, 'audit_logs', 'log-bad-l4'), {
-      acao: 'SECURITY_POLICY_CHANGE',
+      acao: 'POLICY_UPDATE',
       entidade: 'security_policies',
       entidadeId: 'unit_unit-a1',
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       actorUid: 'admin-nac',
       actorNome: 'Atribuído (Ref. Protegida)',
       actorRole: 'ADMIN_NACIONAL',
@@ -2056,7 +2172,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
     destNoTrfBatch.update(doc(provDb, 'inventory', 'asset-a'), {
       unidadeId: 'unit-a1',
       provinceId: 'luanda',
-      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       estado: 'Atribuído',
       updatedAt: serverTimestamp(),
     });
@@ -2069,7 +2185,7 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       unidadeDestinoId: 'unit-a1',
       unitScopeIds: ['unit-a', 'unit-a1'],
       provinceScopeIds: ['luanda'],
-      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-a1'],
+      ancestorScopeIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
       responsavelRecebedorId: null,
       responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
       responsavelRecebedorCargo: '',
@@ -2097,7 +2213,710 @@ describe('SINCRA Firestore Security Rules — Blindagem Pré-Deploy (Pontos 1 a 
       })
     );
   });
+
+  it('Ponto 7: valida catálogo dinâmico /provinces, excepção de Posto, Dupla Ancoragem, Lockdown municipal, reparent atómico e incident_routings', async () => {
+    const nacDb = testEnv.authenticatedContext('admin-nac', { email_verified: true }).firestore();
+    const provDb = testEnv.authenticatedContext('admin-prov-luanda', { email_verified: true }).firestore();
+
+    // -------------------------------------------------------------------------
+    // 7a. Catálogo dinâmico /provinces (somente ADMIN_NACIONAL escreve; delete proibido)
+    // -------------------------------------------------------------------------
+    await assertFails(
+      setDoc(doc(provDb, 'provinces', 'huambo'), {
+        code: 'HBO',
+        name: 'Huambo',
+        legacyName: 'Huambo',
+        capital: 'Huambo',
+        region: 'Planalto Central',
+        diplomaReferencia: 'Lei n.º 14/24 (Anexo XIII)',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-02-20T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'provinces', 'huambo'), {
+        code: 'HBO',
+        name: 'Huambo',
+        legacyName: 'Huambo',
+        capital: 'Huambo',
+        region: 'Planalto Central',
+        diplomaReferencia: 'Lei n.º 14/24 (Anexo XIII)',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-02-20T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(deleteDoc(doc(nacDb, 'provinces', 'huambo')));
+
+    // Descontinuação suave (Inativo) impede criação de município filho até reactivação
+    await assertSucceeds(
+      updateDoc(doc(nacDb, 'provinces', 'huambo'), {
+        estado: 'Inativo',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(nacDb, 'municipalities', 'huambo__caala'), {
+        provinceId: 'huambo',
+        name: 'Caála',
+        isProvincialSeat: false,
+        diplomaReferencia: 'Lei n.º 14/24',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-02-20T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(nacDb, 'provinces', 'huambo'), {
+        estado: 'Ativo',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'municipalities', 'huambo__caala'), {
+        provinceId: 'huambo',
+        name: 'Caála',
+        isProvincialSeat: false,
+        diplomaReferencia: 'Lei n.º 14/24',
+        origem: 'Lei n.º 14/24 (D.R. I Série)',
+        versao: '2024.14.2',
+        dataImportacao: '2025-02-20T00:00:00Z',
+        estado: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // -------------------------------------------------------------------------
+    // 7b. POSTO_POLICIAL sob COMANDO_MUNICIPAL (negado com Esquadra activa; permitido sem Esquadras)
+    // -------------------------------------------------------------------------
+    await assertFails(
+      setDoc(doc(nacDb, 'units', 'posto-ing-direto-fail'), {
+        nome: 'Posto Policial Directo Ingombota',
+        codigo: 'PP-ING-F',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'POSTO_POLICIAL',
+        branchType: 'PNA',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-mun-ingombota',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-posto-a1'), {
+        nome: 'Posto Policial Ilha do Cabo',
+        codigo: 'PP-ING-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'POSTO_POLICIAL',
+        branchType: 'PNA',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a1',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota', 'unit-a1'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-mun-cazenga'), {
+        nome: 'Comando Municipal do Cazenga',
+        codigo: 'CMC-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        branchType: 'DELEGACAO_MININT',
+        municipalityId: 'luanda__cazenga',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a',
+        ancestorIds: ['unit-nac', 'unit-a'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Cazenga tem 0 Esquadras activas -> Posto Policial directo sob Comando Municipal é PERMITIDO
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-posto-cazenga-ok'), {
+        nome: 'Posto Policial Tala Hady',
+        codigo: 'PP-CAZ-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'POSTO_POLICIAL',
+        branchType: 'PNA',
+        municipalityId: 'luanda__cazenga',
+        communeId: null,
+        unidadeSuperiorId: 'unit-mun-cazenga',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-cazenga'],
+        jurisdictionCommandId: 'unit-mun-cazenga',
+        delegacaoMunicipalId: 'unit-mun-cazenga',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // -------------------------------------------------------------------------
+    // 7c. Dupla Ancoragem (SPCB e Segurança Privada), branchType != permissão e Lockdown municipal
+    // -------------------------------------------------------------------------
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'dir-spcb-lda'), {
+        nome: 'Direcção Provincial SPCB Luanda',
+        codigo: 'DP-SPCB-LDA',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'DIRECCAO_PROVINCIAL',
+        branchType: 'SPCB',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a',
+        ancestorIds: ['unit-nac', 'unit-a'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'dir-sic-lda'), {
+        nome: 'Direcção Provincial SIC Luanda',
+        codigo: 'DP-SIC-LDA',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'DIRECCAO_PROVINCIAL',
+        branchType: 'SIC',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-a',
+        ancestorIds: ['unit-nac', 'unit-a'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Sem jurisdictionCommandId ou com especialidade divergente -> REJEITADO
+    await assertFails(
+      setDoc(doc(nacDb, 'units', 'unit-spcb-no-jur'), {
+        nome: 'SPCB Sem Jurisdição',
+        codigo: 'SPCB-FAIL-1',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'dir-spcb-lda',
+        ancestorIds: ['unit-nac', 'unit-a', 'dir-spcb-lda'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertFails(
+      setDoc(doc(nacDb, 'units', 'unit-spcb-wrong-branch'), {
+        nome: 'SPCB Sob SIC',
+        codigo: 'SPCB-FAIL-2',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'dir-sic-lda',
+        ancestorIds: ['unit-nac', 'unit-a', 'dir-sic-lda'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Dupla Ancoragem válida para SPCB e Segurança Privada
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-spcb-ing'), {
+        nome: 'Quartel SPCB Ingombota',
+        codigo: 'SPCB-ING-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'dir-spcb-lda',
+        ancestorIds: ['unit-nac', 'unit-a', 'dir-spcb-lda'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-segpriv-ing'), {
+        nome: 'Núcleo Segurança Privada Ingombota',
+        codigo: 'SEG-ING-01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'UNIDADE_EXECUTIVA',
+        branchType: 'SEGURANCA_PRIVADA',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: 'unit-mun-ingombota',
+        ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-ingombota'],
+        jurisdictionCommandId: 'unit-mun-ingombota',
+        delegacaoMunicipalId: 'unit-mun-ingombota',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'users', 'admin-dir-spcb'), {
+        uid: 'admin-dir-spcb',
+        nome: 'Chefe SPCB Luanda',
+        email: 'spcb.lda@sincra.ao',
+        role: 'ADMIN_MUNICIPAL',
+        unidadeId: 'dir-spcb-lda',
+        scopeType: 'UNIT',
+        scopeMode: 'SUBTREE',
+        scopeUnitId: 'dir-spcb-lda',
+        provinceIds: ['luanda'],
+        unidadeAncestorIds: ['unit-nac', 'unit-a', 'dir-spcb-lda'],
+        estado: 'Ativo',
+        status: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'users', 'op-spcb-ing'), {
+        uid: 'op-spcb-ing',
+        nome: 'Operador SPCB Ingombota',
+        email: 'op.spcb@sincra.ao',
+        role: 'OPERADOR',
+        unidadeId: 'unit-spcb-ing',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit-spcb-ing',
+        provinceIds: ['luanda'],
+        unidadeAncestorIds: [
+          'unit-nac',
+          'unit-a',
+          'dir-spcb-lda',
+          'unit-spcb-ing',
+          'unit-mun-ingombota',
+        ],
+        estado: 'Ativo',
+        status: 'Ativo',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'inventory', 'asset-spcb-1'), {
+        numeroSerie: 'SN-SPCB-01',
+        categoria: 'Protecção Civil',
+        marca: 'Magirus',
+        modelo: 'Motobomba M40',
+        dataAquisicao: '2025-02-20',
+        unidadeId: 'unit-spcb-ing',
+        provinceId: 'luanda',
+        unidadeAncestorIds: [
+          'unit-nac',
+          'unit-a',
+          'dir-spcb-lda',
+          'unit-spcb-ing',
+          'unit-mun-ingombota',
+        ],
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação SPCB',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // Lockdown aplicado no Comando Municipal da Ingombota
+      await setDoc(doc(db, 'security_policies', 'unit_unit-mun-ingombota'), {
+        targetType: 'UNIT',
+        targetId: 'unit-mun-ingombota',
+        targetName: 'Comando Municipal da Ingombota',
+        provinceId: 'luanda',
+        level: 1,
+        lockdown: true,
+        lockdownReason: 'Contenção territorial na Ingombota',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: false,
+        allowCsvExport: false,
+        allowPiiView: false,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'OPERADOR',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-mun-lock',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const dirSpcbDb = testEnv.authenticatedContext('admin-dir-spcb', { email_verified: true }).firestore();
+    const opSpcbDb = testEnv.authenticatedContext('op-spcb-ing', { email_verified: true }).firestore();
+
+    // Direcção SPCB lê a sua subunidade SPCB, mas NÃO lê Esquadra PNA nem Segurança Privada
+    await assertSucceeds(getDoc(doc(dirSpcbDb, 'units', 'unit-spcb-ing')));
+    await assertFails(getDoc(doc(dirSpcbDb, 'units', 'unit-a1')));
+    await assertFails(getDoc(doc(dirSpcbDb, 'units', 'unit-segpriv-ing')));
+
+    // Lockdown no Comando Municipal da Ingombota congela escritas no Quartel SPCB ancorado a esse Comando
+    await assertFails(
+      setDoc(doc(opSpcbDb, 'inventory', 'asset-spcb-blocked'), {
+        numeroSerie: 'SN-SPCB-BLK',
+        categoria: 'Protecção Civil',
+        marca: 'Rosenbauer',
+        modelo: 'Fox 4',
+        dataAquisicao: '2025-02-20',
+        unidadeId: 'unit-spcb-ing',
+        provinceId: 'luanda',
+        unidadeAncestorIds: [
+          'unit-nac',
+          'unit-a',
+          'dir-spcb-lda',
+          'unit-spcb-ing',
+          'unit-mun-ingombota',
+        ],
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação SPCB',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // -------------------------------------------------------------------------
+    // 7d. Transferência interprovincial em unidades Dupla Ancoragem dentro do limite de leituras
+    // -------------------------------------------------------------------------
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-mun-b1'), {
+        nome: 'Comando Municipal de Benguela',
+        codigo: 'CMB-01',
+        provincia: 'Benguela',
+        provinceId: 'benguela',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        branchType: 'DELEGACAO_MININT',
+        municipalityId: 'benguela__benguela',
+        communeId: null,
+        unidadeSuperiorId: 'unit-b',
+        ancestorIds: ['unit-nac', 'unit-b'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await assertSucceeds(
+      setDoc(doc(nacDb, 'units', 'unit-spcb-b1'), {
+        nome: 'Quartel SPCB Benguela',
+        codigo: 'SPCB-BGU-01',
+        provincia: 'Benguela',
+        provinceId: 'benguela',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'benguela__benguela',
+        communeId: null,
+        unidadeSuperiorId: 'unit-mun-b1',
+        ancestorIds: ['unit-nac', 'unit-b', 'unit-mun-b1'],
+        jurisdictionCommandId: 'unit-mun-b1',
+        delegacaoMunicipalId: 'unit-mun-b1',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await deleteDoc(doc(db, 'security_policies', 'unit_unit-mun-ingombota'));
+      await setDoc(doc(db, 'security_policies', 'prov_luanda'), {
+        targetType: 'PROVINCE',
+        targetId: 'luanda',
+        targetName: 'Luanda',
+        provinceId: 'luanda',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3-lda',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'security_policies', 'prov_benguela'), {
+        targetType: 'PROVINCE',
+        targetId: 'benguela',
+        targetName: 'Benguela',
+        provinceId: 'benguela',
+        level: 3,
+        lockdown: false,
+        lockdownReason: '',
+        allowOfflineMovements: false,
+        allowCrossUnitTransfers: true,
+        allowCsvExport: true,
+        allowPiiView: true,
+        requireDualCheckAbate: true,
+        maxAssignableRole: 'ADMIN_MUNICIPAL',
+        updatedByUid: 'admin-nac',
+        updatedByNome: 'Admin Nacional',
+        lastAuditLogId: 'log-p3-bgu',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    const crossSpcbBatch = writeBatch(nacDb);
+    crossSpcbBatch.update(doc(nacDb, 'inventory', 'asset-spcb-1'), {
+      unidadeId: 'unit-spcb-b1',
+      provinceId: 'benguela',
+      unidadeAncestorIds: ['unit-nac', 'unit-b', 'unit-mun-b1', 'unit-spcb-b1'],
+      estado: 'Atribuído',
+      updatedAt: serverTimestamp(),
+    });
+    crossSpcbBatch.set(doc(nacDb, 'movements', 'mov-spcb-cross'), {
+      tipo: 'Transferência',
+      dataHora: '2025-02-20T12:00:00Z',
+      bemId: 'asset-spcb-1',
+      bemNumeroSerie: 'SN-SPCB-01',
+      unidadeOrigemId: 'unit-spcb-ing',
+      unidadeDestinoId: 'unit-spcb-b1',
+      unitScopeIds: ['unit-spcb-ing', 'unit-spcb-b1'],
+      provinceScopeIds: ['luanda', 'benguela'],
+      ancestorScopeIds: [
+        'unit-nac',
+        'unit-a',
+        'dir-spcb-lda',
+        'unit-spcb-ing',
+        'unit-mun-ingombota',
+        'unit-b',
+        'unit-mun-b1',
+        'unit-spcb-b1',
+      ],
+      responsavelRecebedorId: null,
+      responsavelRecebedorNome: 'Atribuído (Ref. Protegida)',
+      responsavelRecebedorCargo: '',
+      registadoPorUid: 'admin-nac',
+      registadoPorNome: 'Atribuído (Ref. Protegida)',
+      piiProtected: true,
+      docReferencia: 'GUIA-SPCB-01',
+      observacoes: 'Transferência interprovincial SPCB',
+      estadoBemResultante: 'Atribuído',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(crossSpcbBatch.commit());
+
+    // -------------------------------------------------------------------------
+    // 7e. Reorganização atómica de subárvore (UNIT_REPARENT) vs falsificação de ancestorIds
+    // -------------------------------------------------------------------------
+    await assertFails(
+      updateDoc(doc(nacDb, 'units', 'unit-a1'), {
+        unidadeSuperiorId: 'unit-mun-cazenga',
+        ancestorIds: [],
+        municipalityId: 'luanda__cazenga',
+        jurisdictionCommandId: 'unit-mun-cazenga',
+        delegacaoMunicipalId: 'unit-mun-cazenga',
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const reparentBatch = writeBatch(nacDb);
+    reparentBatch.update(doc(nacDb, 'units', 'unit-a1'), {
+      unidadeSuperiorId: 'unit-mun-cazenga',
+      ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-cazenga'],
+      municipalityId: 'luanda__cazenga',
+      jurisdictionCommandId: 'unit-mun-cazenga',
+      delegacaoMunicipalId: 'unit-mun-cazenga',
+      updatedAt: serverTimestamp(),
+    });
+    reparentBatch.update(doc(nacDb, 'units', 'unit-posto-a1'), {
+      ancestorIds: ['unit-nac', 'unit-a', 'unit-mun-cazenga', 'unit-a1'],
+      municipalityId: 'luanda__cazenga',
+      jurisdictionCommandId: 'unit-mun-cazenga',
+      delegacaoMunicipalId: 'unit-mun-cazenga',
+      updatedAt: serverTimestamp(),
+    });
+    reparentBatch.set(doc(nacDb, 'sector_esquadra_index', 'luanda__ingombota'), {
+      municipalityId: 'luanda__ingombota',
+      provinceId: 'luanda',
+      activeEsquadraIds: [],
+      activeCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+    reparentBatch.set(doc(nacDb, 'sector_esquadra_index', 'luanda__cazenga'), {
+      municipalityId: 'luanda__cazenga',
+      provinceId: 'luanda',
+      activeEsquadraIds: ['unit-a1'],
+      activeCount: 1,
+      updatedAt: serverTimestamp(),
+    });
+    reparentBatch.set(doc(nacDb, 'audit_logs', 'log-reparent-1'), {
+      acao: 'UNIT_REPARENT',
+      entidade: 'units',
+      entidadeId: 'unit-a1',
+      unidadeId: 'unit-a1',
+      provinceId: 'luanda',
+      unidadeAncestorIds: ['unit-nac', 'unit-a', 'unit-mun-cazenga', 'unit-a1'],
+      actorUid: 'admin-nac',
+      actorNome: 'Atribuído (Ref. Protegida)',
+      actorRole: 'ADMIN_NACIONAL',
+      piiProtected: true,
+      resumo: 'Reorganização atómica para Cazenga',
+      dataHora: '2025-02-20T12:10:00Z',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(reparentBatch.commit());
+
+    // -------------------------------------------------------------------------
+    // 7f. Encaminhamento idempotente /incident_routings/{incidentId} (EXTRAVIO / ROUBO)
+    // -------------------------------------------------------------------------
+    const spcbIncBatch = writeBatch(opSpcbDb);
+    spcbIncBatch.set(doc(opSpcbDb, 'incidents', 'inc-spcb-loss-1'), {
+      titulo: 'Extravio de Rádio Portátil SPCB',
+      descricao: 'Comunicação automática de extravio para 1ª diligência municipal e conhecimento técnico.',
+      categoria: 'EXTRAVIO',
+      severidade: 'ALTA',
+      estado: 'ABERTO',
+      unidadeId: 'unit-spcb-ing',
+      provinceId: 'luanda',
+      unidadeAncestorIds: [
+        'unit-nac',
+        'unit-a',
+        'dir-spcb-lda',
+        'unit-spcb-ing',
+        'unit-mun-ingombota',
+      ],
+      assetId: 'asset-spcb-1',
+      triggeredLockdown: false,
+      primaryDiligenceUnitId: 'unit-mun-ingombota',
+      technicalKnowledgeUnitId: 'dir-spcb-lda',
+      technicalKnowledgeStatus: 'ENCAMINHADO',
+      unitBranchType: 'SPCB',
+      reportedByUid: 'op-spcb-ing',
+      reportedByNome: 'Operador SPCB Ingombota',
+      resolvedByUid: null,
+      resolvedByNome: null,
+      resolucaoNotas: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    spcbIncBatch.set(doc(opSpcbDb, 'incident_routings', 'inc-spcb-loss-1'), {
+      incidentId: 'inc-spcb-loss-1',
+      categoria: 'EXTRAVIO',
+      severidade: 'ALTA',
+      estado: 'ABERTO',
+      sourceUnitId: 'unit-spcb-ing',
+      provinceId: 'luanda',
+      branchType: 'SPCB',
+      primaryDiligenceUnitId: 'unit-mun-ingombota',
+      technicalKnowledgeUnitId: 'dir-spcb-lda',
+      technicalKnowledgeStatus: 'ENCAMINHADO',
+      requiresCentralSupervision: true,
+      createdByUid: 'op-spcb-ing',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    spcbIncBatch.set(doc(opSpcbDb, 'audit_logs', 'log-spcb-inc-1'), {
+      acao: 'INCIDENT_CREATE',
+      entidade: 'incidents',
+      entidadeId: 'inc-spcb-loss-1',
+      unidadeId: 'unit-spcb-ing',
+      provinceId: 'luanda',
+      unidadeAncestorIds: [
+        'unit-nac',
+        'unit-a',
+        'dir-spcb-lda',
+        'unit-spcb-ing',
+        'unit-mun-ingombota',
+      ],
+      actorUid: 'op-spcb-ing',
+      actorNome: 'Operador SPCB Ingombota',
+      actorRole: 'OPERADOR',
+      piiProtected: true,
+      resumo: 'Extravio SPCB encaminhado',
+      dataHora: '2025-02-20T12:20:00Z',
+      createdAt: serverTimestamp(),
+    });
+    await assertSucceeds(spcbIncBatch.commit());
+
+    // Direcção Provincial técnica lê o encaminhamento; não-ADMIN_NACIONAL não altera nem apaga
+    await assertSucceeds(getDoc(doc(dirSpcbDb, 'incident_routings', 'inc-spcb-loss-1')));
+    await assertFails(
+      updateDoc(doc(provDb, 'incident_routings', 'inc-spcb-loss-1'), {
+        estado: 'RESOLVIDO',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(deleteDoc(doc(nacDb, 'incident_routings', 'inc-spcb-loss-1')));
+  });
 });
+
 
 
 

@@ -27,15 +27,19 @@ import type {
   Commune,
   CreateCommuneInput,
   CreateMunicipalityInput,
+  CreateProvinceInput,
   Municipality,
+  Province,
   TerritorialCatalogLog,
   UpdateCommuneInput,
   UpdateMunicipalityInput,
+  UpdateProvinceInput,
 } from './geography';
 import type { ProvinceId } from './geography';
 import type { RoleCode, ScopeMode, ScopeType } from './jurisdiction';
 import type {
   CreateIncidentInput,
+  IncidentRouting,
   SecurityIncident,
   SecurityPolicy,
   UpdateIncidentInput,
@@ -63,22 +67,49 @@ export interface IBootstrapRepository {
   initializeFirstAdmin(input: BootstrapAdminInput): Promise<void>;
 }
 
+export interface ReparentUnitOptions {
+  newJurisdictionCommandId?: string | null;
+}
+
 export interface IUnitRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Unit>): Unsubscribe;
-  create(input: CreateUnitInput, actor: ActorContext, parentUnit?: Unit | null): Promise<string>;
-  update(input: UpdateUnitInput, actor: ActorContext, parentUnit?: Unit | null): Promise<void>;
+  create(
+    input: CreateUnitInput,
+    actor: ActorContext,
+    parentUnit?: Unit | null,
+    jurisdictionCommandUnit?: Unit | null
+  ): Promise<string>;
+  update(
+    input: UpdateUnitInput,
+    actor: ActorContext,
+    parentUnit?: Unit | null,
+    jurisdictionCommandUnit?: Unit | null
+  ): Promise<void>;
+  reparentUnitSubtree(
+    unitId: string,
+    newParentId: string | null,
+    actor: ActorContext,
+    options?: ReparentUnitOptions
+  ): Promise<{ updatedUnits: number }>;
   migrateLegacyUnits(units: Unit[], actor: ActorContext): Promise<number>;
 }
 
 export interface ITerritorialCatalogRepository {
+  subscribeProvinces(cb: SnapshotCallbacks<Province>): Unsubscribe;
   subscribeMunicipalities(cb: SnapshotCallbacks<Municipality>): Unsubscribe;
   subscribeCommunes(cb: SnapshotCallbacks<Commune>): Unsubscribe;
   subscribeLogs(cb: SnapshotCallbacks<TerritorialCatalogLog>): Unsubscribe;
+  createProvince(input: CreateProvinceInput, actor: ActorContext): Promise<string>;
+  updateProvince(input: UpdateProvinceInput, actor: ActorContext): Promise<void>;
   createMunicipality(input: CreateMunicipalityInput, actor: ActorContext): Promise<string>;
   updateMunicipality(input: UpdateMunicipalityInput, actor: ActorContext): Promise<void>;
   createCommune(input: CreateCommuneInput, actor: ActorContext): Promise<string>;
   updateCommune(input: UpdateCommuneInput, actor: ActorContext): Promise<void>;
-  seedOfficialCatalog(actor: ActorContext): Promise<{ municipalities: number; communes: number }>;
+  seedOfficialCatalog(actor: ActorContext): Promise<{
+    provinces: number;
+    municipalities: number;
+    communes: number;
+  }>;
 }
 
 export interface ISecurityPolicyRepository {
@@ -88,6 +119,7 @@ export interface ISecurityPolicyRepository {
 
 export interface IIncidentRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<SecurityIncident>): Unsubscribe;
+  subscribeRoutings(scope: RepositoryScope, cb: SnapshotCallbacks<IncidentRouting>): Unsubscribe;
   create(input: CreateIncidentInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
   update(input: UpdateIncidentInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
 }

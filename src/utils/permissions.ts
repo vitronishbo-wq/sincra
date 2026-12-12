@@ -304,7 +304,10 @@ export function computeUnitAncestorIds(parentUnit: Unit | null | undefined): str
 }
 
 export function isUnitWithinScope(
-  unit: Pick<Unit, 'id' | 'provinceId' | 'ancestorIds'>,
+  unit: Pick<
+    Unit,
+    'id' | 'provinceId' | 'ancestorIds' | 'jurisdictionCommandId' | 'delegacaoMunicipalId'
+  >,
   actor: Pick<ActorContext, 'scopeMode' | 'scopeType' | 'scopeUnitId' | 'unidadeId' | 'provinceIds'>
 ): boolean {
   if (actor.scopeMode === 'NATIONAL') return true;
@@ -315,8 +318,13 @@ export function isUnitWithinScope(
   if (actor.scopeType === 'PROVINCE') {
     return actor.provinceIds.includes(unit.provinceId);
   }
-  // SUBTREE em UNIT
-  return unit.id === anchorId || unit.ancestorIds.includes(anchorId);
+  // SUBTREE em UNIT: inclui descendentes orgânicos e unidades de especialidade com âncora operacional no Comando Municipal
+  return (
+    unit.id === anchorId ||
+    unit.ancestorIds.includes(anchorId) ||
+    unit.jurisdictionCommandId === anchorId ||
+    unit.delegacaoMunicipalId === anchorId
+  );
 }
 
 export function getAssignableRolesForCreator(
@@ -439,16 +447,24 @@ export function isRoleWithinPolicyCeiling(role: RoleCode, maxRole: RoleCode): bo
   return ROLE_ASSIGNMENT_RANK[role] <= ROLE_ASSIGNMENT_RANK[maxRole];
 }
 
+export type SectorPolicyTarget =
+  | {
+      unitId?: string | null;
+      provinceId?: ProvinceId | null;
+      jurisdictionCommandId?: string | null;
+      delegacaoMunicipalId?: string | null;
+    }
+  | Pick<Unit, 'id' | 'provinceId' | 'jurisdictionCommandId' | 'delegacaoMunicipalId'>
+  | null
+  | undefined;
+
 export function resolveEffectiveSectorPolicy(
   policies: SecurityPolicy[],
-  target:
-    | { unitId?: string | null; provinceId?: ProvinceId | null }
-    | Pick<Unit, 'id' | 'provinceId'>
-    | null
-    | undefined
+  target: SectorPolicyTarget
 ): {
   effectivePolicy: SecurityPolicy | null;
   unitPolicy: SecurityPolicy | null;
+  jurisdictionPolicy: SecurityPolicy | null;
   provincePolicy: SecurityPolicy | null;
   isLockdown: boolean;
   lockdownReason: string;
@@ -459,6 +475,7 @@ export function resolveEffectiveSectorPolicy(
     return {
       effectivePolicy: null,
       unitPolicy: null,
+      jurisdictionPolicy: null,
       provincePolicy: null,
       isLockdown: false,
       lockdownReason: '',
@@ -473,32 +490,47 @@ export function resolveEffectiveSectorPolicy(
       : target && 'unitId' in target
         ? target.unitId ?? null
         : null;
+  const rawJurisdictionId = target?.jurisdictionCommandId ?? target?.delegacaoMunicipalId ?? null;
+  const jurisdictionId =
+    rawJurisdictionId && rawJurisdictionId !== unitId ? rawJurisdictionId : null;
   const provinceId = target?.provinceId ?? null;
 
   const unitPolicy = unitId
     ? policies.find((p) => p.targetType === 'UNIT' && p.targetId === unitId) ?? null
     : null;
+  const jurisdictionPolicy = jurisdictionId
+    ? policies.find((p) => p.targetType === 'UNIT' && p.targetId === jurisdictionId) ?? null
+    : null;
   const provincePolicy = provinceId
     ? policies.find((p) => p.targetType === 'PROVINCE' && p.targetId === provinceId) ?? null
     : null;
 
-  const effectivePolicy = unitPolicy ?? provincePolicy ?? null;
-  const isLockdown = Boolean(unitPolicy?.lockdown || provincePolicy?.lockdown);
+  const effectivePolicy = unitPolicy ?? jurisdictionPolicy ?? provincePolicy ?? null;
+  const isLockdown = Boolean(
+    unitPolicy?.lockdown || jurisdictionPolicy?.lockdown || provincePolicy?.lockdown
+  );
   const lockdownReason = unitPolicy?.lockdown
     ? unitPolicy.lockdownReason
-    : provincePolicy?.lockdown
-      ? provincePolicy.lockdownReason
-      : '';
-  const hasInvalidPolicy = Boolean(unitPolicy?.invalidPolicy || provincePolicy?.invalidPolicy);
+    : jurisdictionPolicy?.lockdown
+      ? jurisdictionPolicy.lockdownReason
+      : provincePolicy?.lockdown
+        ? provincePolicy.lockdownReason
+        : '';
+  const hasInvalidPolicy = Boolean(
+    unitPolicy?.invalidPolicy || jurisdictionPolicy?.invalidPolicy || provincePolicy?.invalidPolicy
+  );
   const invalidPolicyReason = unitPolicy?.invalidPolicy
     ? unitPolicy.invalidReason || 'Política da unidade inválida ou corrompida.'
-    : provincePolicy?.invalidPolicy
-      ? provincePolicy.invalidReason || 'Política provincial inválida ou corrompida.'
-      : '';
+    : jurisdictionPolicy?.invalidPolicy
+      ? jurisdictionPolicy.invalidReason || 'Política do Comando Municipal de jurisdição inválida ou corrompida.'
+      : provincePolicy?.invalidPolicy
+        ? provincePolicy.invalidReason || 'Política provincial inválida ou corrompida.'
+        : '';
 
   return {
     effectivePolicy,
     unitPolicy,
+    jurisdictionPolicy,
     provincePolicy,
     isLockdown,
     lockdownReason,
@@ -514,17 +546,15 @@ export function resolveEffectiveSectorPolicy(
  */
 export function evaluateEffectiveCapabilities(
   actor: ActorContext | null,
-  sectorTarget:
-    | { unitId?: string | null; provinceId?: ProvinceId | null }
-    | Pick<Unit, 'id' | 'provinceId'>
-    | null
-    | undefined,
+  sectorTarget: SectorPolicyTarget,
   policies: SecurityPolicy[],
   options?: { centralCommandBypass?: boolean }
 ): SectorCapabilities {
   const resolvedTarget = sectorTarget ?? {
     unitId: actor?.scopeUnitId ?? actor?.unidadeId ?? null,
     provinceId: actor?.provinceIds?.[0] ?? null,
+    jurisdictionCommandId: null,
+    delegacaoMunicipalId: null,
   };
 
   const {
@@ -744,6 +774,11 @@ export function evaluateEffectiveCapabilities(
   };
 }
 
+export function canReportIncident(actor: Pick<ActorContext, 'role'> | null | undefined): boolean {
+  if (!actor) return false;
+  return !isAuditorRole(actor.role);
+}
+
 export function canRegisterMovement(
   actorOrRole: ActorContext | AnyUserRole,
   movementType: MovementType,
@@ -798,10 +833,15 @@ export function canRegisterMovement(
 
   // Validação dinâmica de política de segurança do sector (Fail-Closed: avaliada mesmo quando policies = [])
   const resolvedPolicies = policies ?? [];
-  const originTarget =
+  const originTarget: SectorPolicyTarget =
     typeof assetUnitOrId === 'string'
       ? { unitId: assetUnitOrId, provinceId: actorOrRole.provinceIds?.[0] ?? null }
-      : assetUnitOrId;
+      : {
+          unitId: assetUnitOrId.id,
+          provinceId: assetUnitOrId.provinceId,
+          jurisdictionCommandId: assetUnitOrId.jurisdictionCommandId ?? null,
+          delegacaoMunicipalId: assetUnitOrId.delegacaoMunicipalId ?? null,
+        };
   const origCaps = evaluateEffectiveCapabilities(actorOrRole, originTarget, resolvedPolicies);
 
   const enforceSectorPolicy =
@@ -847,10 +887,15 @@ export function canRegisterMovement(
           reason: 'Unidade de destino obrigatória para transferência.',
         };
       }
-      const destTarget =
+      const destTarget: SectorPolicyTarget =
         typeof userUnitOrDest === 'string'
           ? { unitId: userUnitOrDest, provinceId: actorOrRole.provinceIds?.[0] ?? null }
-          : userUnitOrDest;
+          : {
+              unitId: userUnitOrDest.id,
+              provinceId: userUnitOrDest.provinceId,
+              jurisdictionCommandId: userUnitOrDest.jurisdictionCommandId ?? null,
+              delegacaoMunicipalId: userUnitOrDest.delegacaoMunicipalId ?? null,
+            };
       const destCaps = evaluateEffectiveCapabilities(actorOrRole, destTarget, resolvedPolicies);
       if (destCaps.hasInvalidPolicy) {
         return {

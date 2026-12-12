@@ -2,6 +2,7 @@ import { ShieldAlert, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { getRepositories } from '../services/repositories';
 import {
+  BRANCH_TYPE_LABELS,
   INCIDENT_CATEGORIES,
   INCIDENT_CATEGORY_LABELS,
   INCIDENT_SEVERITIES,
@@ -13,6 +14,7 @@ import {
 } from '../types';
 import { isAuditorRole } from '../utils/masking';
 import { isUnitWithinScope } from '../utils/permissions';
+import { inferDefaultBranchType } from '../utils/unitTopology';
 
 interface ReportIncidentModalProps {
   open: boolean;
@@ -38,6 +40,7 @@ export function ReportIncidentModal({
     () => units.filter((u) => isUnitWithinScope(u, actor)),
     [actor, units]
   );
+  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
 
   const [titulo, setTitulo] = useState('');
   const [descricao, setDescricao] = useState('');
@@ -46,6 +49,39 @@ export function ReportIncidentModal({
   const [unidadeId, setUnidadeId] = useState(actor.unidadeId);
   const [assetId, setAssetId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const selectedUnit = useMemo(
+    () => scopedUnits.find((u) => u.id === unidadeId) ?? unitMap.get(unidadeId) ?? null,
+    [scopedUnits, unidadeId, unitMap]
+  );
+
+  const routingPreview = useMemo(() => {
+    if (!selectedUnit || (categoria !== 'EXTRAVIO' && categoria !== 'ROUBO')) return null;
+    const primaryId =
+      selectedUnit.delegacaoMunicipalId ??
+      selectedUnit.jurisdictionCommandId ??
+      (selectedUnit.tipoUnidade === 'COMANDO_MUNICIPAL'
+        ? selectedUnit.id
+        : selectedUnit.tipoUnidade === 'ESQUADRA' && selectedUnit.unidadeSuperiorId
+          ? selectedUnit.unidadeSuperiorId
+          : selectedUnit.id);
+    const primaryUnit = unitMap.get(primaryId) ?? selectedUnit;
+    const branchType = inferDefaultBranchType(selectedUnit.tipoUnidade, selectedUnit.branchType);
+    const technicalUnit =
+      units.find(
+        (u) =>
+          u.provinceId === selectedUnit.provinceId &&
+          u.tipoUnidade === 'DIRECCAO_PROVINCIAL' &&
+          u.estado === 'Ativa' &&
+          u.branchType === branchType
+      ) ?? null;
+
+    return {
+      primaryUnit,
+      technicalUnit,
+      branchType,
+    };
+  }, [categoria, selectedUnit, unitMap, units]);
 
   if (!open || isAuditorRole(actor.role)) return null;
 
@@ -170,6 +206,23 @@ export function ReportIncidentModal({
               ))}
             </select>
           </div>
+
+          {routingPreview && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-sky-950 space-y-1">
+              <div className="font-semibold">
+                Encaminhamento Orgânico Automático (Dec. Exec. n.º 487/18)
+              </div>
+              <div>
+                <strong>1.ª Diligência (Territorial):</strong> {routingPreview.primaryUnit.nome}
+              </div>
+              <div>
+                <strong>Conhecimento Técnico (Só-leitura · {BRANCH_TYPE_LABELS[routingPreview.branchType]}):</strong>{' '}
+                {routingPreview.technicalUnit
+                  ? routingPreview.technicalUnit.nome
+                  : 'Pendente — Direcção Provincial da especialidade não registada'}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">

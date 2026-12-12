@@ -1,7 +1,7 @@
 import { Lock, ShieldCheck, Unlock } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../../components/SyncBadge';
-import { PROVINCES, PROVINCE_BY_ID } from '../../data/angolaGeography';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../../data/angolaGeography';
 import { getRepositories } from '../../services/repositories';
 import {
   ROLE_LABELS,
@@ -9,6 +9,7 @@ import {
   SECURITY_LEVEL_META,
   type ActorContext,
   type PolicyScopeType,
+  type Province,
   type ProvinceId,
   type RoleCode,
   type SecurityLevel,
@@ -19,6 +20,7 @@ import {
 interface SecurityPoliciesPageProps {
   actor: ActorContext;
   units: Unit[];
+  provinces?: Province[];
   securityPolicies: SecurityPolicy[];
   onError: (err: unknown) => void;
 }
@@ -33,10 +35,15 @@ const ASSIGNABLE_CEILING_ROLES: RoleCode[] = [
 export function SecurityPoliciesPage({
   actor,
   units,
+  provinces,
   securityPolicies,
   onError,
 }: SecurityPoliciesPageProps) {
   const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
 
   const [targetType, setTargetType] = useState<PolicyScopeType>('PROVINCE');
   const [targetProvinceId, setTargetProvinceId] = useState<ProvinceId>('luanda');
@@ -90,7 +97,7 @@ export function SecurityPoliciesPage({
     setNotice(null);
 
     let resolvedTargetId = targetProvinceId as string;
-    let resolvedTargetName = `Província ${PROVINCE_BY_ID.get(targetProvinceId)?.name ?? targetProvinceId}`;
+    let resolvedTargetName = `Província ${getProvinceById(targetProvinceId, sourceProvinces)?.name ?? targetProvinceId}`;
     let resolvedProvinceId: ProvinceId = targetProvinceId;
 
     if (targetType === 'UNIT') {
@@ -205,7 +212,7 @@ export function SecurityPoliciesPage({
                   onChange={(e) => setTargetProvinceId(e.target.value as ProvinceId)}
                   className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
-                  {PROVINCES.map((p) => (
+                  {sourceProvinces.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>

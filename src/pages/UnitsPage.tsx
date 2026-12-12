@@ -1,21 +1,20 @@
-import { Building2, MapPin, Plus, Search, ShieldAlert, X } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { GitBranch, MapPin, Plus, Search, ShieldAlert } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ReparentUnitModal } from '../components/ReparentUnitModal';
 import { SyncBadge } from '../components/SyncBadge';
-import { TerritorySelector } from '../components/TerritorySelector';
-import { PROVINCES, PROVINCE_BY_ID } from '../data/angolaGeography';
-import { getRepositories } from '../services/repositories';
+import { UnitFormModal } from '../components/UnitFormModal';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../data/angolaGeography';
 import {
-  UNIT_STATUSES,
+  BRANCH_TYPE_LABELS,
   UNIT_TYPES,
   UNIT_TYPE_LABELS,
   type ActorContext,
   type Commune,
-  type CoordinateVerification,
   type Municipality,
+  type Province,
   type ProvinceId,
   type SectorCapabilities,
   type Unit,
-  type UnitStatus,
   type UnitType,
 } from '../types';
 import {
@@ -23,11 +22,11 @@ import {
   getAllowedProvinceIds,
   isUnitWithinScope,
 } from '../utils/permissions';
-import { isValidAngolaCoordinates } from '../utils/provinceGeometry';
 
 interface UnitsPageProps {
   actor: ActorContext;
   units: Unit[];
+  provinces?: Province[];
   municipalities: Municipality[];
   communes: Commune[];
   capabilities?: SectorCapabilities;
@@ -37,12 +36,16 @@ interface UnitsPageProps {
 export function UnitsPage({
   actor,
   units,
+  provinces,
   municipalities,
   communes,
   capabilities,
   onError,
 }: UnitsPageProps) {
-  const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
   const canEdit =
     canManageUnits(actor.role) && (capabilities ? capabilities.canManageUnitsInSector : true);
   const allowedProvinceIds = useMemo(() => getAllowedProvinceIds(actor), [actor]);
@@ -63,23 +66,14 @@ export function UnitsPage({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Unit | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [nome, setNome] = useState('');
-  const [codigo, setCodigo] = useState('');
-  const [tipoUnidade, setTipoUnidade] = useState<UnitType>('ESQUADRA');
-  const [provinceId, setProvinceId] = useState<ProvinceId>(defaultProvinceId);
-  const [municipalityId, setMunicipalityId] = useState<string | null>(null);
-  const [communeId, setCommuneId] = useState<string | null>(null);
-  const [unidadeSuperiorId, setUnidadeSuperiorId] = useState<string>('');
-  const [latInput, setLatInput] = useState('');
-  const [lngInput, setLngInput] = useState('');
-  const [coordVerification, setCoordVerification] = useState<CoordinateVerification>('PROVISIONAL');
-  const [estado, setEstado] = useState<UnitStatus>('Ativa');
+  const [modalSeq, setModalSeq] = useState(0);
+  const [reparentTarget, setReparentTarget] = useState<Unit | null>(null);
+  const [reparentNotice, setReparentNotice] = useState<string | null>(null);
 
   const visibleProvinces = useMemo(() => {
-    if (allowedProvinceIds === 'ALL') return PROVINCES;
-    return PROVINCES.filter((p) => allowedProvinceIds.includes(p.id));
-  }, [allowedProvinceIds]);
+    if (allowedProvinceIds === 'ALL') return sourceProvinces;
+    return sourceProvinces.filter((p) => allowedProvinceIds.includes(p.id));
+  }, [allowedProvinceIds, sourceProvinces]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -108,93 +102,23 @@ export function UnitsPage({
   const openCreate = () => {
     if (!canEdit) return;
     setEditing(null);
-    setNome('');
-    setCodigo('');
-    setTipoUnidade(actor.role === 'ADMIN_MUNICIPAL' ? 'ESQUADRA' : 'COMANDO_MUNICIPAL');
-    const initialProv =
-      selectedProvinceFilter !== 'ALL'
-        ? selectedProvinceFilter
-        : allowedProvinceIds === 'ALL'
-          ? 'luanda'
-          : allowedProvinceIds[0] ?? 'luanda';
-    setProvinceId(initialProv);
-    setMunicipalityId(null);
-    setCommuneId(null);
-    setUnidadeSuperiorId(actor.scopeUnitId ?? actor.unidadeId ?? '');
-    setLatInput('');
-    setLngInput('');
-    setCoordVerification('PROVISIONAL');
-    setEstado('Ativa');
+    setModalSeq((s) => s + 1);
     setModalOpen(true);
   };
 
   const openEdit = (u: Unit) => {
     if (!canEdit) return;
     setEditing(u);
-    setNome(u.nome);
-    setCodigo(u.codigo);
-    setTipoUnidade(u.tipoUnidade);
-    setProvinceId(u.provinceId);
-    setMunicipalityId(u.municipalityId);
-    setCommuneId(u.communeId);
-    setUnidadeSuperiorId(u.unidadeSuperiorId ?? '');
-    setLatInput(u.coordenadas ? String(u.coordenadas.latitude) : '');
-    setLngInput(u.coordenadas ? String(u.coordenadas.longitude) : '');
-    setCoordVerification(u.coordenadas?.verification ?? 'PROVISIONAL');
-    setEstado(u.estado);
+    setModalSeq((s) => s + 1);
     setModalOpen(true);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!canEdit) return;
-
-    let coordenadas: Unit['coordenadas'] = null;
-    if (latInput.trim() !== '' || lngInput.trim() !== '') {
-      const lat = Number(latInput);
-      const lng = Number(lngInput);
-      if (!isValidAngolaCoordinates(lat, lng)) {
-        onError(
-          'Coordenadas GPS fora dos limites de Angola (Lat: -18.5 a -4.0, Lng: 11.2 a 24.6).'
-        );
-        return;
-      }
-      coordenadas = {
-        latitude: lat,
-        longitude: lng,
-        verification: coordVerification,
-      };
-    }
-
-    const parentUnit = unidadeSuperiorId ? unitMap.get(unidadeSuperiorId) ?? null : null;
-
-    setSubmitting(true);
-    try {
-      const payload = {
-        nome,
-        codigo,
-        provinceId,
-        tipoUnidade,
-        municipalityId,
-        communeId,
-        unidadeSuperiorId: unidadeSuperiorId || null,
-        coordenadas,
-        estado,
-      };
-
-      if (editing) {
-        await repos.units.update({ ...payload, id: editing.id }, actor, parentUnit);
-      } else {
-        const createdId = await repos.units.create(payload, actor, parentUnit);
-        setSelectedUnitId(createdId);
-      }
-      setModalOpen(false);
-    } catch (err) {
-      onError(err);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const modalDefaultProvinceId: ProvinceId =
+    selectedProvinceFilter !== 'ALL'
+      ? selectedProvinceFilter
+      : allowedProvinceIds === 'ALL'
+        ? defaultProvinceId
+        : allowedProvinceIds[0] ?? defaultProvinceId;
 
   return (
     <div className="space-y-4 w-full min-w-0">
@@ -206,6 +130,19 @@ export function UnitsPage({
               ? 'Criação e alteração de unidades bloqueadas durante o Lockdown sectorial.'
               : 'Em Nível 1 (Contenção), a gestão orgânica de unidades encontra-se em modo só-leitura.'}
           </span>
+        </div>
+      )}
+
+      {reparentNotice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
+          <span>{reparentNotice}</span>
+          <button
+            type="button"
+            onClick={() => setReparentNotice(null)}
+            className="font-semibold hover:underline"
+          >
+            Dispensar
+          </button>
         </div>
       )}
 
@@ -267,7 +204,7 @@ export function UnitsPage({
         )}
       </div>
 
-      {/* Área operacional: Lista/Tabela da Jurisdição + Ficha Territorial da Unidade (sem Mapa Nacional) */}
+      {/* Área operacional: Lista/Tabela da Jurisdição + Ficha Territorial da Unidade */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-8 min-w-0">
           {/* Lista compacta Mobile (zero overflow em 320px) */}
@@ -301,7 +238,7 @@ export function UnitsPage({
                     </div>
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1">
                       <span className="truncate">
-                        {u.provincia}
+                        {getProvinceById(u.provinceId, sourceProvinces)?.name ?? u.provincia}
                         {u.municipalityId && munMap.get(u.municipalityId)
                           ? ` · ${munMap.get(u.municipalityId)}`
                           : ''}
@@ -361,7 +298,7 @@ export function UnitsPage({
                         {UNIT_TYPE_LABELS[u.tipoUnidade]}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {u.provincia}
+                        {getProvinceById(u.provinceId, sourceProvinces)?.name ?? u.provincia}
                         {u.municipalityId && munMap.get(u.municipalityId)
                           ? ` · ${munMap.get(u.municipalityId)}`
                           : ''}
@@ -406,13 +343,26 @@ export function UnitsPage({
               </h2>
             </div>
             {selectedUnit && canEdit && isUnitWithinScope(selectedUnit, actor) && (
-              <button
-                type="button"
-                onClick={() => openEdit(selectedUnit)}
-                className="min-h-[34px] rounded-lg border border-slate-300 px-3 text-xs font-medium text-[#13233D] hover:bg-slate-50 shrink-0"
-              >
-                Editar
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {selectedUnit.tipoUnidade !== 'COMANDO_NACIONAL' && (
+                  <button
+                    type="button"
+                    onClick={() => setReparentTarget(selectedUnit)}
+                    title="Reorganizar subárvore orgânica"
+                    className="min-h-[34px] rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-[#13233D] hover:bg-slate-50 inline-flex items-center gap-1"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden xl:inline">Reorganizar</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openEdit(selectedUnit)}
+                  className="min-h-[34px] rounded-lg border border-slate-300 px-3 text-xs font-medium text-[#13233D] hover:bg-slate-50"
+                >
+                  Editar
+                </button>
+              </div>
             )}
           </div>
 
@@ -437,7 +387,8 @@ export function UnitsPage({
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Província:</span>
                   <span className="font-medium text-[#13233D]">
-                    {PROVINCE_BY_ID.get(selectedUnit.provinceId)?.name ?? selectedUnit.provincia}
+                    {getProvinceById(selectedUnit.provinceId, sourceProvinces)?.name ??
+                      selectedUnit.provincia}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
@@ -457,6 +408,12 @@ export function UnitsPage({
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Ramo Técnico:</span>
+                  <span className="font-medium text-[#13233D] truncate">
+                    {selectedUnit.branchType ? BRANCH_TYPE_LABELS[selectedUnit.branchType] : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Unidade Superior:</span>
                   <span className="font-medium text-[#13233D] truncate">
                     {selectedUnit.unidadeSuperiorId
@@ -465,6 +422,20 @@ export function UnitsPage({
                       : 'Topo da Hierarquia'}
                   </span>
                 </div>
+                {(selectedUnit.jurisdictionCommandId || selectedUnit.delegacaoMunicipalId) && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Delegação Municipal:</span>
+                    <span className="font-medium text-[#13233D] truncate">
+                      {unitMap.get(
+                        selectedUnit.jurisdictionCommandId ??
+                          selectedUnit.delegacaoMunicipalId ??
+                          ''
+                      )?.nome ??
+                        selectedUnit.jurisdictionCommandId ??
+                        selectedUnit.delegacaoMunicipalId}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="rounded-lg border border-slate-100 p-2.5 flex items-center justify-between gap-2 text-xs">
@@ -511,182 +482,45 @@ export function UnitsPage({
         </div>
       </div>
 
-      {/* Modal Criar / Editar Unidade */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4">
-          <div className="w-full sm:max-w-xl rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="text-base font-bold text-[#13233D] flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
-                {editing ? 'Editar Unidade Policial' : 'Nova Unidade Policial'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+        <UnitFormModal
+          key={`unit-modal-${modalSeq}-${editing?.id ?? 'new'}`}
+          open={modalOpen}
+          editing={editing}
+          actor={actor}
+          units={units}
+          provinces={sourceProvinces}
+          municipalities={municipalities}
+          communes={communes}
+          allowedProvinceIds={allowedProvinceIds}
+          defaultProvinceId={modalDefaultProvinceId}
+          restrictToActorScope={true}
+          onClose={() => setModalOpen(false)}
+          onSaved={(savedId, isNew) => {
+            if (isNew) setSelectedUnitId(savedId);
+          }}
+          onError={onError}
+        />
+      )}
 
-            <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Nome</label>
-                  <input
-                    type="text"
-                    required
-                    value={nome}
-                    onChange={(e) => setNome(e.target.value)}
-                    placeholder="1ª Esquadra do Cazenga"
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Código</label>
-                  <input
-                    type="text"
-                    required
-                    value={codigo}
-                    onChange={(e) => setCodigo(e.target.value)}
-                    placeholder="ESQ-CAZ-01"
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Tipologia Orgânica
-                  </label>
-                  <select
-                    value={tipoUnidade}
-                    onChange={(e) => setTipoUnidade(e.target.value as UnitType)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                  >
-                    {UNIT_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {UNIT_TYPE_LABELS[t]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Unidade Superior (Hierarquia)
-                  </label>
-                  <select
-                    value={unidadeSuperiorId}
-                    onChange={(e) => setUnidadeSuperiorId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                  >
-                    {actor.scopeMode === 'NATIONAL' || actor.role === 'ADMIN_PROVINCIAL' ? (
-                      <option value="">Sem superior (Comando de Topo)</option>
-                    ) : null}
-                    {units
-                      .filter(
-                        (u) =>
-                          (!editing || (u.id !== editing.id && !u.ancestorIds.includes(editing.id))) &&
-                          isUnitWithinScope(u, actor)
-                      )
-                      .map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.nome} ({u.codigo})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-
-              <TerritorySelector
-                provinceId={provinceId}
-                municipalityId={municipalityId}
-                communeId={communeId}
-                municipalities={municipalities}
-                communes={communes}
-                allowedProvinceIds={allowedProvinceIds}
-                onChange={(next) => {
-                  setProvinceId(next.provinceId);
-                  setMunicipalityId(next.municipalityId);
-                  setCommuneId(next.communeId);
-                }}
-              />
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
-                <div className="text-xs font-semibold text-[#13233D]">
-                  Georreferenciação GPS (Opcional — WGS84)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Latitude
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={latInput}
-                      onChange={(e) => setLatInput(e.target.value)}
-                      placeholder="-8.8383"
-                      className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Longitude
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={lngInput}
-                      onChange={(e) => setLngInput(e.target.value)}
-                      placeholder="13.2344"
-                      className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Estado do Ponto
-                    </label>
-                    <select
-                      value={coordVerification}
-                      onChange={(e) =>
-                        setCoordVerification(e.target.value as CoordinateVerification)
-                      }
-                      className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
-                    >
-                      <option value="PROVISIONAL">Provisório</option>
-                      <option value="VERIFIED">Verificado</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
-                <select
-                  value={estado}
-                  onChange={(e) => setEstado(e.target.value as UnitStatus)}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  {UNIT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full min-h-[46px] rounded-lg bg-[#13294B] text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
-              >
-                {submitting ? 'A guardar...' : 'Guardar Unidade'}
-              </button>
-            </form>
-          </div>
-        </div>
+      {reparentTarget && (
+        <ReparentUnitModal
+          key={`reparent-${reparentTarget.id}`}
+          unit={reparentTarget}
+          units={units}
+          provinces={sourceProvinces}
+          municipalities={municipalities}
+          communes={communes}
+          actor={actor}
+          restrictToScope={true}
+          onClose={() => setReparentTarget(null)}
+          onSuccess={(updatedCount) =>
+            setReparentNotice(
+              `Reorganização orgânica concluída atomicamente (${updatedCount} unidade(s) actualizada(s)).`
+            )
+          }
+          onError={onError}
+        />
       )}
     </div>
   );

@@ -9,6 +9,7 @@ import {
   removeSyncedContingencyEntry,
   type ContingencyEntry,
 } from '../services/offline/contingencyQueue';
+import { OFFICIAL_PROVINCES_SEED } from '../data/angolaGeography';
 import { getRepositories } from '../services/repositories';
 import type {
   ActorContext,
@@ -16,11 +17,13 @@ import type {
   Asset,
   AuditLog,
   Commune,
+  IncidentRouting,
   Movement,
   Municipality,
   NetworkSyncState,
   Personnel,
   PiiRecord,
+  Province,
   RepositoryScope,
   SectorCapabilities,
   SecurityIncident,
@@ -43,11 +46,13 @@ import { useOnlineStatus } from './useOnlineStatus';
 
 export interface SincraDataState {
   units: Unit[];
+  provinces: Province[];
   municipalities: Municipality[];
   communes: Commune[];
   catalogLogs: TerritorialCatalogLog[];
   securityPolicies: SecurityPolicy[];
   incidents: SecurityIncident[];
+  incidentRoutings: IncidentRouting[];
   sectorCapabilities: SectorCapabilities;
   personnel: Personnel[];
   users: AppUser[];
@@ -73,11 +78,13 @@ export function useSincraData(
   const isOnline = useOnlineStatus();
 
   const [units, setUnits] = useState<Unit[]>([]);
+  const [rawProvinces, setRawProvinces] = useState<Province[]>([]);
   const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
   const [communes, setCommunes] = useState<Commune[]>([]);
   const [catalogLogs, setCatalogLogs] = useState<TerritorialCatalogLog[]>([]);
   const [securityPolicies, setSecurityPolicies] = useState<SecurityPolicy[]>([]);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
+  const [incidentRoutings, setIncidentRoutings] = useState<IncidentRouting[]>([]);
   const [personnel, setPersonnel] = useState<Personnel[]>([]);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [rawAssets, setRawAssets] = useState<Asset[]>([]);
@@ -96,11 +103,13 @@ export function useSincraData(
   useEffect(() => {
     if (!actor) {
       setUnits([]);
+      setRawProvinces([]);
       setMunicipalities([]);
       setCommunes([]);
       setCatalogLogs([]);
       setSecurityPolicies([]);
       setIncidents([]);
+      setIncidentRoutings([]);
       setPersonnel([]);
       setUsers([]);
       setRawAssets([]);
@@ -171,6 +180,20 @@ export function useSincraData(
     unsubs.push(
       repos.incidents.subscribe(scope, {
         onData: setIncidents,
+        onError: handleSubError,
+      })
+    );
+
+    unsubs.push(
+      repos.incidents.subscribeRoutings(scope, {
+        onData: setIncidentRoutings,
+        onError: handleSubError,
+      })
+    );
+
+    unsubs.push(
+      repos.catalog.subscribeProvinces({
+        onData: setRawProvinces,
         onError: handleSubError,
       })
     );
@@ -312,16 +335,23 @@ export function useSincraData(
     );
   }, [actor, piiByEntityKey, rawAuditLogs, sectorCapabilities.canViewPii]);
 
+  const provinces = useMemo(() => {
+    if (rawProvinces.length > 0) return rawProvinces;
+    return [...OFFICIAL_PROVINCES_SEED];
+  }, [rawProvinces]);
+
   const pendingWritesCount = useMemo(() => {
     const countPending = <T extends { syncMeta?: { hasPendingWrites: boolean } }>(list: T[]) =>
       list.reduce((acc, item) => (item.syncMeta?.hasPendingWrites ? acc + 1 : acc), 0);
 
     return (
       countPending(units) +
+      countPending(rawProvinces) +
       countPending(municipalities) +
       countPending(communes) +
       countPending(securityPolicies) +
       countPending(incidents) +
+      countPending(incidentRoutings) +
       countPending(personnel) +
       countPending(users) +
       countPending(assets) +
@@ -332,10 +362,12 @@ export function useSincraData(
     assets,
     auditLogs,
     communes,
+    incidentRoutings,
     incidents,
     movements,
     municipalities,
     personnel,
+    rawProvinces,
     securityPolicies,
     units,
     users,
@@ -458,11 +490,13 @@ export function useSincraData(
 
   return {
     units,
+    provinces,
     municipalities,
     communes,
     catalogLogs,
     securityPolicies,
     incidents,
+    incidentRoutings,
     sectorCapabilities,
     personnel,
     users,

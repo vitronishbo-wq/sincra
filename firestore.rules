@@ -32,8 +32,16 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid);
     }
 
+    function provincePath(provId) {
+      return /databases/$(database)/documents/provinces/$(provId);
+    }
+
     function unitPath(unitId) {
       return /databases/$(database)/documents/units/$(unitId);
+    }
+
+    function secIdxPath(munId) {
+      return /databases/$(database)/documents/sector_esquadra_index/$(munId);
     }
 
     function municipalityPath(munId) {
@@ -54,6 +62,10 @@ service cloud.firestore {
 
     function secPolicyPath(policyId) {
       return /databases/$(database)/documents/security_policies/$(policyId);
+    }
+
+    function incidentPath(incId) {
+      return /databases/$(database)/documents/incidents/$(incId);
     }
 
     function callerRes() {
@@ -109,6 +121,28 @@ service cloud.firestore {
       return uData.get('provinceId', '');
     }
 
+    function resolveUnitJurId(uData) {
+      return uData.get('jurisdictionCommandId', null);
+    }
+
+    function unitMatchesProvince(uData, provId) {
+      return ('provinceId' in uData && uData.provinceId is string && uData.provinceId != '')
+        ? uData.provinceId == provId
+        : ('provincia' in uData && uData.provincia is string && legacyProvinceNameToId(uData.provincia) == provId);
+    }
+
+    function unitExtendedScopeIds(uId, uDoc) {
+      let jur = resolveUnitJurId(uDoc);
+      return uDoc.get('ancestorIds', []).concat(jur is string ? [uId, jur] : [uId]);
+    }
+
+    function hasExpectedDocAncestors(docAnc, unitId, uDoc) {
+      let expected = unitExtendedScopeIds(unitId, uDoc);
+      return docAnc is list
+        && docAnc.hasAll(expected)
+        && docAnc.hasOnly(expected);
+    }
+
     function unitProvinceFallback(unitId) {
       let u = get(unitPath(unitId));
       return u != null ? resolveUnitProvinceId(u.data) : '';
@@ -135,7 +169,8 @@ service cloud.firestore {
     function isProvScopeP(p) {
       return p.get('scopeType', '') == 'PROVINCE'
         && p.get('scopeMode', '') == 'SUBTREE'
-        && p.get('provinceIds', []) is list && p.provinceIds.size() > 0;
+        && p.get('provinceIds', []) is list
+        && p.get('provinceIds', []).size() > 0;
     }
 
     function isUnitSubtreeP(p) {
@@ -182,7 +217,7 @@ service cloud.firestore {
         : pProvFallback(p.unidadeId);
     }
 
-    // --- Leitura por âmbito territorial (avaliação plana em passagem única) ---
+    // --- Leitura por âmbito territorial (avaliação plana em passagem única; branchType NUNCA concede acesso) ---
     function canReadUnitP(p, uData, uId) {
       let anchor = pAnchorId(p);
       return isActiveP(p) && (
@@ -194,7 +229,9 @@ service cloud.firestore {
             || (!('provinceId' in uData) && 'provincia' in uData && legacyProvinceNameToId(uData.provincia) in p.provinceIds)
           ))
         || (!isProvScopeP(p) && isUnitSubtreeP(p) && (
-            'ancestorIds' in uData && uData.ancestorIds is list && anchor in uData.ancestorIds
+            ('ancestorIds' in uData && uData.ancestorIds is list && anchor in uData.ancestorIds)
+            || uData.get('jurisdictionCommandId', null) == anchor
+            || uData.get('delegacaoMunicipalId', null) == anchor
           ))
       );
     }
@@ -284,7 +321,11 @@ service cloud.firestore {
     }
 
     function unitHasAnchor(uId, uDoc, anchor) {
-      return anchor in [uId].concat(uDoc.get('ancestorIds', []));
+      return anchor in uDoc.get('ancestorIds', []).concat([
+        uId,
+        uDoc.get('jurisdictionCommandId', null),
+        uDoc.get('delegacaoMunicipalId', null)
+      ]);
     }
 
     function canWriteUnitScopeFastP(p, targetUnitId, uDoc, uProv) {
@@ -301,15 +342,14 @@ service cloud.firestore {
       return isAdminNacP(p)
         || (isOperadorP(p) && [u1Id, u2Id].hasOnly([anchor]))
         || (isLegacyExactAdminP(p) && [u1Id, u2Id].hasOnly([p.unidadeId]))
-        || (isAdminProvP(p) && [u1Prov, u2Prov].hasOnly(p.provinceIds))
+        || (p.role in ['ADMIN_PROVINCIAL', 'Administrador']
+            && p.get('scopeType', '') == 'PROVINCE'
+            && p.get('scopeMode', '') == 'SUBTREE'
+            && p.get('provinceIds', []) is list
+            && [u1Prov, u2Prov].hasOnly(p.provinceIds))
         || (isAdminMunP(p)
             && unitHasAnchor(u1Id, u1Doc, anchor)
             && (u1Id == u2Id || unitHasAnchor(u2Id, u2Doc, anchor)));
-    }
-
-    function canWriteUnitScopeP(p, targetUnitId) {
-      let uRes = get(unitPath(targetUnitId));
-      return uRes != null && canWriteUnitScopeFastP(p, targetUnitId, uRes.data, resolveUnitProvinceId(uRes.data));
     }
 
     function isNationalAssignment(data) {
@@ -334,7 +374,7 @@ service cloud.firestore {
         && hasValidPromotionAuditLogDoc(targetUid, getAfter(auditPath(auditLogId)).data, expectedAction);
     }
 
-    // --- Políticas dinâmicas por sector (Níveis 1-4 e Lockdown — Fail-Closed) ---
+    // --- Políticas dinâmicas por sector (Unidade > Comando Municipal > Província + Fail-Closed) ---
     function isValidPolicyState(pol) {
       return pol.get('level', 0) in [1, 2, 3, 4]
         && pol.get('lockdown', null) == false
@@ -353,32 +393,72 @@ service cloud.firestore {
         && pol.get('requireDualCheckAbate', null) is bool;
     }
 
-    function isSectorLocked(uId, provId) {
-      let uRes = get(secPolicyPath('unit_' + uId));
-      let pRes = get(secPolicyPath('prov_' + provId));
-      return (uRes != null && !isValidPolicyState(uRes.data))
-        || (pRes != null && !isValidPolicyState(pRes.data));
+    function isPolDocInvalidOrLocked(polId) {
+      let res = get(secPolicyPath(polId));
+      return res != null && !isValidPolicyState(res.data);
     }
 
-    function isSectorOpenAtLeast2(uId, provId) {
-      let uRes = get(secPolicyPath('unit_' + uId));
-      let pRes = get(secPolicyPath('prov_' + provId));
-      return (pRes == null || isValidPolicyState(pRes.data))
-        && (uRes != null
-            ? (isValidPolicyState(uRes.data) && uRes.data.level >= 2)
-            : (pRes == null || pRes.data.level >= 2));
+    function isSectorLockedWithJur(uId, jurId, provId) {
+      return isPolDocInvalidOrLocked('unit_' + uId)
+        || (jurId is string && jurId != '' && jurId != uId && isPolDocInvalidOrLocked('unit_' + jurId))
+        || isPolDocInvalidOrLocked('prov_' + provId);
     }
 
-    function allowsCrossUnitTransferPolicy(uId, provId) {
-      let uRes = get(secPolicyPath('unit_' + uId));
-      let pRes = get(secPolicyPath('prov_' + provId));
-      return uRes != null
-        ? (validCrossTransfer(uRes.data) && (pRes == null || isPolNotLocked(pRes.data)))
-        : (pRes != null && validCrossTransfer(pRes.data));
+    function polValidOrNull(r) {
+      return r == null || isValidPolicyState(r.data);
     }
 
-    function isSectorAllowedFullWriteP(p, uId, provId) {
-      return isAdminNacP(p) || isSectorOpenAtLeast2(uId, provId);
+    function polNotLockedOrNull(r) {
+      return r == null || isPolNotLocked(r.data);
+    }
+
+    function jurPolRes(jurId) {
+      return jurId is string ? get(secPolicyPath('unit_' + jurId)) : null;
+    }
+
+    function checkSectorOpen2(uR, jR, pR) {
+      return polValidOrNull(uR)
+        && polValidOrNull(jR)
+        && polValidOrNull(pR)
+        && (uR != null ? uR.data.level >= 2
+            : (jR != null ? jR.data.level >= 2
+              : (pR != null ? pR.data.level >= 2 : true)));
+    }
+
+    function isSectorOpen2NoJur(uId, provId) {
+      let uR = get(secPolicyPath('unit_' + uId));
+      let pR = get(secPolicyPath('prov_' + provId));
+      return polValidOrNull(uR)
+        && polValidOrNull(pR)
+        && (uR != null ? uR.data.level >= 2 : (pR != null ? pR.data.level >= 2 : true));
+    }
+
+    function isSectorOpenAtLeast2WithJur(uId, jurId, provId) {
+      return checkSectorOpen2(
+        get(secPolicyPath('unit_' + uId)),
+        jurPolRes(jurId),
+        get(secPolicyPath('prov_' + provId))
+      );
+    }
+
+    function checkCrossTransferRes(uR, jR, pR) {
+      return uR != null
+        ? (validCrossTransfer(uR.data) && polNotLockedOrNull(jR) && polNotLockedOrNull(pR))
+        : (jR != null
+            ? (validCrossTransfer(jR.data) && polNotLockedOrNull(pR))
+            : (pR != null && validCrossTransfer(pR.data)));
+    }
+
+    function allowsCrossUnitTransferPolicyWithJur(uId, jurId, provId) {
+      return checkCrossTransferRes(
+        get(secPolicyPath('unit_' + uId)),
+        jurPolRes(jurId),
+        get(secPolicyPath('prov_' + provId))
+      );
+    }
+
+    function isSectorAllowedFullWriteWithJurP(p, uId, jurId, provId) {
+      return isAdminNacP(p) || isSectorOpenAtLeast2WithJur(uId, jurId, provId);
     }
 
     function hasValidEntityAuditLog(entidade, entidadeId, auditLogId, expectedActions) {
@@ -395,35 +475,54 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // PILLAR 3: SCHEMA VALIDATORS
+    // PILLAR 3: SCHEMA VALIDATORS (ZERO HARDCODED PROVINCE ALLOWLISTS)
     // =========================================================================
     function isValidProvinceId(pid) {
-      return pid in [
-        'bengo', 'benguela', 'bie', 'cabinda', 'cuando', 'cubango',
-        'cuanza_norte', 'cuanza_sul', 'cunene', 'huambo', 'huila',
-        'icolo_e_bengo', 'luanda', 'lunda_norte', 'lunda_sul', 'malanje',
-        'moxico', 'moxico_leste', 'namibe', 'uige', 'zaire'
-      ];
+      return pid is string && pid.matches('^[a-z0-9_]{2,40}$');
     }
 
     function isValidProvinceName(prov) {
-      return prov in [
-        'Bengo', 'Benguela', 'Bié', 'Cabinda', 'Cuando', 'Cubango', 'Cuando Cubango',
-        'Cuanza Norte', 'Cuanza-Norte', 'Cuanza Sul', 'Cuanza-Sul', 'Cunene',
-        'Huambo', 'Huíla', 'Icolo e Bengo', 'Luanda', 'Lunda Norte', 'Lunda-Norte',
-        'Lunda Sul', 'Lunda-Sul', 'Malanje', 'Moxico', 'Moxico Leste', 'Namibe', 'Uíge', 'Zaire'
-      ];
+      return prov is string && prov.size() >= 2 && prov.size() <= 80;
+    }
+
+    function isActiveProvinceRef(pid) {
+      let pr = get(provincePath(pid));
+      return pr != null && pr.data.get('estado', 'Ativo') == 'Ativo';
+    }
+
+    function existsProvinceRef(pid) {
+      return exists(provincePath(pid));
     }
 
     function isValidUnitType(t) {
       return t in [
         'COMANDO_NACIONAL',
         'COMANDO_PROVINCIAL',
+        'DIRECCAO_PROVINCIAL',
         'COMANDO_MUNICIPAL',
         'ESQUADRA',
         'POSTO_POLICIAL',
+        'PROTECCAO_CIVIL',
+        'UNIDADE_EXECUTIVA',
         'OUTRA_UNIDADE'
       ];
+    }
+
+    function isValidBranchType(b) {
+      return b in [
+        'DELEGACAO_MININT',
+        'PNA',
+        'SIC',
+        'SME',
+        'SERVICO_PENITENCIARIO',
+        'SPCB',
+        'SEGURANCA_PRIVADA',
+        'OUTRO'
+      ];
+    }
+
+    function isDualAnchoredType(t) {
+      return t in ['PROTECCAO_CIVIL', 'UNIDADE_EXECUTIVA'];
     }
 
     function isValidRoleCode(r) {
@@ -447,6 +546,30 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidProvinceDoc(data) {
+      return data.keys().hasAll([
+          'code', 'name', 'legacyName', 'capital', 'region',
+          'diplomaReferencia', 'estado', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'name', 'legacyName', 'capital', 'region',
+          'diplomaReferencia', 'origem', 'versao', 'dataImportacao',
+          'estado', 'createdAt', 'updatedAt'
+        ])
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 8
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.legacyName is string && data.legacyName.size() >= 2 && data.legacyName.size() <= 80
+        && data.capital is string && data.capital.size() >= 2 && data.capital.size() <= 80
+        && data.region is string && data.region.size() >= 2 && data.region.size() <= 80
+        && data.diplomaReferencia is string && data.diplomaReferencia.size() >= 2 && data.diplomaReferencia.size() <= 120
+        && (!('origem' in data) || (data.origem is string && data.origem.size() >= 2 && data.origem.size() <= 120))
+        && (!('versao' in data) || (data.versao is string && data.versao.size() >= 2 && data.versao.size() <= 40))
+        && (!('dataImportacao' in data) || (data.dataImportacao is string && data.dataImportacao.size() >= 4 && data.dataImportacao.size() <= 64))
+        && data.estado in ['Ativo', 'Inativo']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCoordinates(coords) {
       return coords == null || (
         coords is map
@@ -467,8 +590,9 @@ service cloud.firestore {
           'coordenadas', 'estado', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade',
+          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
           'municipalityId', 'communeId', 'unidadeSuperiorId', 'ancestorIds',
+          'jurisdictionCommandId', 'delegacaoMunicipalId',
           'coordenadas', 'estado', 'createdAt', 'updatedAt'
         ])
         && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
@@ -476,10 +600,14 @@ service cloud.firestore {
         && isValidProvinceName(data.provincia)
         && isValidProvinceId(data.provinceId)
         && isValidUnitType(data.tipoUnidade)
+        && (!('branchType' in data) || isValidBranchType(data.branchType))
         && (data.municipalityId == null || isValidId(data.municipalityId))
         && (data.communeId == null || isValidId(data.communeId))
         && (data.unidadeSuperiorId == null || isValidId(data.unidadeSuperiorId))
         && data.ancestorIds is list
+        && (!('jurisdictionCommandId' in data) || data.jurisdictionCommandId == null || isValidId(data.jurisdictionCommandId))
+        && (!('delegacaoMunicipalId' in data) || data.delegacaoMunicipalId == null || isValidId(data.delegacaoMunicipalId))
+        && (data.get('delegacaoMunicipalId', null) == null || data.get('jurisdictionCommandId', null) == data.delegacaoMunicipalId)
         && isValidCoordinates(data.coordenadas)
         && data.estado in ['Ativa', 'Inativa']
         && (!('createdAt' in data) || data.createdAt is timestamp)
@@ -494,31 +622,6 @@ service cloud.firestore {
     function validComRef(comId, munId, provId) {
       let c = get(communePath(comId));
       return c != null && c.data.municipalityId == munId && c.data.provinceId == provId;
-    }
-
-    function isValidSubUnitAncestors(unitId, supId, ancestorIds) {
-      let supRes = get(unitPath(supId));
-      let supAnc = supRes != null ? supRes.data.get('ancestorIds', []) : [];
-      return supRes != null
-        && supAnc is list
-        && !(unitId in supAnc)
-        && ancestorIds == supAnc.concat([supId]);
-    }
-
-    function isValidUnitHierarchy(unitId, data) {
-      return (
-        data.unidadeSuperiorId == null
-        && data.ancestorIds.size() == 0
-      ) || (
-        data.unidadeSuperiorId != null
-        && data.unidadeSuperiorId != unitId
-        && isValidSubUnitAncestors(unitId, data.unidadeSuperiorId, data.ancestorIds)
-      );
-    }
-
-    function isValidUnitGeographyRefs(data) {
-      return (data.municipalityId == null || validMunRef(data.municipalityId, data.provinceId))
-        && (data.communeId == null || (data.municipalityId != null && validComRef(data.communeId, data.municipalityId, data.provinceId)));
     }
 
     function isValidMunicipality(data) {
@@ -568,8 +671,12 @@ service cloud.firestore {
           'actorUid', 'actorRole', 'diplomaReferencia',
           'origem', 'versao', 'dataImportacao', 'resumo', 'dataHora', 'createdAt'
         ])
-        && data.acao in ['CATALOG_SEED', 'MUNICIPALITY_CREATE', 'MUNICIPALITY_UPDATE', 'COMMUNE_CREATE', 'COMMUNE_UPDATE']
-        && data.entidade in ['municipalities', 'communes']
+        && data.acao in [
+          'CATALOG_SEED', 'PROVINCE_CREATE', 'PROVINCE_UPDATE',
+          'MUNICIPALITY_CREATE', 'MUNICIPALITY_UPDATE',
+          'COMMUNE_CREATE', 'COMMUNE_UPDATE'
+        ]
+        && data.entidade in ['provinces', 'municipalities', 'communes']
         && isValidId(data.entidadeId)
         && isValidProvinceId(data.provinceId)
         && isValidId(data.actorUid)
@@ -582,6 +689,18 @@ service cloud.firestore {
         && data.dataHora is string && data.dataHora.size() >= 4 && data.dataHora.size() <= 64
         && data.createdAt is timestamp
         && data.createdAt == request.time;
+    }
+
+    function isValidSectorEsquadraIndex(data, munId) {
+      return data.keys().hasAll(['municipalityId', 'provinceId', 'activeEsquadraIds', 'activeCount', 'updatedAt'])
+        && data.keys().hasOnly(['municipalityId', 'provinceId', 'activeEsquadraIds', 'activeCount', 'updatedAt'])
+        && data.municipalityId == munId
+        && isValidProvinceId(data.provinceId)
+        && data.activeEsquadraIds is list
+        && data.activeCount is int
+        && data.activeCount >= 0
+        && data.activeCount == data.activeEsquadraIds.size()
+        && data.updatedAt is timestamp;
     }
 
     function isValidPersonnel(data) {
@@ -679,11 +798,11 @@ service cloud.firestore {
         && isValidId(data.unidadeOrigemId)
         && isValidId(data.unidadeDestinoId)
         && data.unitScopeIds is list
-        && data.unitScopeIds.size() >= 1 && data.unitScopeIds.size() <= 2
+        && data.unitScopeIds.size() in [1, 2]
         && data.unidadeOrigemId in data.unitScopeIds
         && data.unidadeDestinoId in data.unitScopeIds
         && data.provinceScopeIds is list
-        && data.provinceScopeIds.size() >= 1 && data.provinceScopeIds.size() <= 2
+        && data.provinceScopeIds.size() in [1, 2]
         && data.ancestorScopeIds is list
         && (data.responsavelRecebedorId == null || isValidId(data.responsavelRecebedorId))
         && data.responsavelRecebedorNome is string && data.responsavelRecebedorNome.size() <= 140
@@ -708,17 +827,19 @@ service cloud.firestore {
           'actorUid', 'actorNome', 'actorRole', 'piiProtected', 'resumo', 'dataHora', 'createdAt'
         ])
         && data.acao in [
-          'BOOTSTRAP_ADMIN', 'UNIT_CREATE', 'UNIT_UPDATE', 'UNIT_MIGRATE',
+          'BOOTSTRAP_ADMIN', 'UNIT_CREATE', 'UNIT_UPDATE', 'UNIT_REPARENT', 'UNIT_MIGRATE',
           'PERSONNEL_CREATE', 'PERSONNEL_UPDATE', 'USER_PROVISION',
           'USER_UPDATE', 'ASSET_CREATE', 'ASSET_UPDATE', 'MOVEMENT_REGISTER',
-          'CATALOG_SEED', 'MUNICIPALITY_CREATE', 'MUNICIPALITY_UPDATE',
+          'CATALOG_SEED', 'PROVINCE_CREATE', 'PROVINCE_UPDATE',
+          'MUNICIPALITY_CREATE', 'MUNICIPALITY_UPDATE',
           'COMMUNE_CREATE', 'COMMUNE_UPDATE',
           'POLICY_UPDATE', 'SECTOR_LOCKDOWN', 'SECTOR_UNLOCK',
           'INCIDENT_CREATE', 'INCIDENT_UPDATE'
         ]
         && data.entidade in [
           'units', 'personnel', 'users', 'inventory', 'movements',
-          'system', 'municipalities', 'communes', 'security_policies', 'incidents'
+          'system', 'provinces', 'municipalities', 'communes',
+          'security_policies', 'incidents', 'incident_routings'
         ]
         && isValidId(data.entidadeId)
         && isValidId(data.unidadeId)
@@ -750,8 +871,8 @@ service cloud.firestore {
         && data.targetType in ['PROVINCE', 'UNIT']
         && isValidId(data.targetId)
         && policyId == (data.targetType == 'PROVINCE' ? ('prov_' + data.targetId) : ('unit_' + data.targetId))
-        && (data.targetType != 'PROVINCE' || (isValidProvinceId(data.targetId) && data.provinceId == data.targetId))
-        && (data.targetType != 'UNIT' || get(unitPath(data.targetId)) != null)
+        && (data.targetType != 'PROVINCE' || (isValidProvinceId(data.targetId) && data.provinceId == data.targetId && existsProvinceRef(data.targetId)))
+        && (data.targetType != 'UNIT' || exists(unitPath(data.targetId)))
         && data.targetName is string && data.targetName.size() >= 2 && data.targetName.size() <= 140
         && isValidProvinceId(data.provinceId)
         && data.level is int && data.level >= 1 && data.level <= 4
@@ -782,12 +903,13 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'titulo', 'descricao', 'categoria', 'severidade', 'estado',
           'unidadeId', 'provinceId', 'unidadeAncestorIds', 'assetId', 'triggeredLockdown',
+          'primaryDiligenceUnitId', 'technicalKnowledgeUnitId', 'technicalKnowledgeStatus', 'unitBranchType',
           'reportedByUid', 'reportedByNome', 'resolvedByUid', 'resolvedByNome',
           'resolucaoNotas', 'createdAt', 'updatedAt'
         ])
         && data.titulo is string && data.titulo.size() >= 3 && data.titulo.size() <= 140
         && data.descricao is string && data.descricao.size() >= 3 && data.descricao.size() <= 600
-        && data.categoria in ['EXTRAVIO', 'VIOLACAO_ACESSO', 'DIVERGENCIA_INVENTARIO', 'BLOQUEIO_EMERGENCIA', 'OUTRO']
+        && data.categoria in ['EXTRAVIO', 'ROUBO', 'VIOLACAO_ACESSO', 'DIVERGENCIA_INVENTARIO', 'BLOQUEIO_EMERGENCIA', 'OUTRO']
         && data.severidade in ['BAIXA', 'MEDIA', 'ALTA', 'CRITICA']
         && data.estado in ['ABERTO', 'EM_CONTENCAO', 'RESOLVIDO']
         && isValidId(data.unidadeId)
@@ -795,11 +917,46 @@ service cloud.firestore {
         && data.unidadeAncestorIds is list
         && (data.assetId == null || isValidId(data.assetId))
         && data.triggeredLockdown is bool
+        && (!('primaryDiligenceUnitId' in data) || data.primaryDiligenceUnitId == null || isValidId(data.primaryDiligenceUnitId))
+        && (!('technicalKnowledgeUnitId' in data) || data.technicalKnowledgeUnitId == null || isValidId(data.technicalKnowledgeUnitId))
+        && (!('technicalKnowledgeStatus' in data) || data.technicalKnowledgeStatus in ['NAO_APLICAVEL', 'ENCAMINHADO', 'PENDENTE_DIRECCAO'])
+        && (!('unitBranchType' in data) || data.unitBranchType == null || isValidBranchType(data.unitBranchType))
         && isValidId(data.reportedByUid)
         && data.reportedByNome is string && data.reportedByNome.size() >= 1 && data.reportedByNome.size() <= 120
         && (data.resolvedByUid == null || isValidId(data.resolvedByUid))
         && (data.resolvedByNome == null || (data.resolvedByNome is string && data.resolvedByNome.size() <= 120))
         && data.resolucaoNotas is string && data.resolucaoNotas.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIncidentRouting(data, routingId) {
+      return data.keys().hasAll([
+          'incidentId', 'categoria', 'severidade', 'estado',
+          'sourceUnitId', 'provinceId', 'branchType',
+          'primaryDiligenceUnitId', 'technicalKnowledgeUnitId', 'technicalKnowledgeStatus',
+          'requiresCentralSupervision', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'incidentId', 'categoria', 'severidade', 'estado',
+          'sourceUnitId', 'provinceId', 'branchType',
+          'primaryDiligenceUnitId', 'technicalKnowledgeUnitId', 'technicalKnowledgeStatus',
+          'requiresCentralSupervision', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.incidentId == routingId
+        && data.categoria in ['EXTRAVIO', 'ROUBO']
+        && data.severidade in ['BAIXA', 'MEDIA', 'ALTA', 'CRITICA']
+        && data.estado in ['ABERTO', 'EM_CONTENCAO', 'RESOLVIDO']
+        && isValidId(data.sourceUnitId)
+        && isValidProvinceId(data.provinceId)
+        && isValidBranchType(data.branchType)
+        && isValidId(data.primaryDiligenceUnitId)
+        && (data.technicalKnowledgeUnitId == null || isValidId(data.technicalKnowledgeUnitId))
+        && data.technicalKnowledgeStatus in ['ENCAMINHADO', 'PENDENTE_DIRECCAO']
+        && (data.technicalKnowledgeUnitId != null || data.technicalKnowledgeStatus == 'PENDENTE_DIRECCAO')
+        && (data.technicalKnowledgeUnitId == null || data.technicalKnowledgeStatus == 'ENCAMINHADO')
+        && data.requiresCentralSupervision == true
+        && isValidId(data.createdByUid)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -848,14 +1005,47 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTIONS: /municipalities, /communes, /territorial_catalog_logs
+    // COLLECTIONS: /provinces, /municipalities, /communes, /territorial_catalog_logs
     // =========================================================================
+    match /provinces/{provinceId} {
+      allow get, list: if isValidId(provinceId) && canReadCatalogAuth();
+
+      allow create: if isValidId(provinceId)
+        && isValidProvinceId(provinceId)
+        && isValidProvinceDoc(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isNationalAdminAuth()
+          || (
+            isVerifiedEmail()
+            && isBootstrapPending()
+            && existsAfter(bootstrapPath())
+            && existsAfter(userPath(request.auth.uid))
+            && getAfter(userPath(request.auth.uid)).data.role == 'ADMIN_NACIONAL'
+          )
+        );
+
+      allow update: if isValidId(provinceId)
+        && isNationalAdminAuth()
+        && isValidProvinceDoc(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'name', 'legacyName', 'capital', 'region',
+          'diplomaReferencia', 'origem', 'versao', 'dataImportacao', 'estado', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
     match /municipalities/{munId} {
       allow get, list: if isValidId(munId) && canReadCatalogAuth();
 
       allow create: if isValidId(munId)
         && isNationalAdminAuth()
         && isValidMunicipality(incoming())
+        && isActiveProvinceRef(incoming().provinceId)
         && incoming().keys().hasAll(['origem', 'versao', 'dataImportacao'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -880,6 +1070,7 @@ service cloud.firestore {
       allow create: if isValidId(comId)
         && isNationalAdminAuth()
         && isValidCommune(incoming())
+        && isActiveProvinceRef(incoming().provinceId)
         && incoming().keys().hasAll(['origem', 'versao', 'dataImportacao'])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -904,9 +1095,39 @@ service cloud.firestore {
       allow create: if isValidId(logId)
         && isNationalAdminAuth()
         && isValidCatalogLog(incoming())
+        && existsProvinceRef(incoming().provinceId)
         && incoming().actorUid == request.auth.uid;
 
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /sector_esquadra_index/{munId} (DETERMINISTIC ESQUADRA COUNT)
+    // =========================================================================
+    function allowSectorEsquadraIndexWriteP(munId, target, p) {
+      return isActiveP(p)
+        && isAnyAdminP(p)
+        && !isLegacyExactAdminP(p)
+        && isValidSectorEsquadraIndex(target, munId)
+        && target.updatedAt == request.time
+        && (
+          isAdminNacP(p)
+          || (isAdminProvP(p) && target.provinceId in p.provinceIds)
+          || (isAdminMunP(p) && target.provinceId in pProvIds(p))
+        );
+    }
+
+    function allowSectorEsquadraIndexWrite(munId, target) {
+      let u = callerRes();
+      return isVerifiedEmail()
+        && u != null
+        && allowSectorEsquadraIndexWriteP(munId, target, u.data);
+    }
+
+    match /sector_esquadra_index/{munId} {
+      allow get, list: if isValidId(munId) && canReadCatalogAuth();
+      allow create, update: if isValidId(munId) && allowSectorEsquadraIndexWrite(munId, incoming());
+      allow delete: if false;
     }
 
     // =========================================================================
@@ -951,45 +1172,47 @@ service cloud.firestore {
     }
 
     function allowUserCreateByAdmin(userId, target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let tUnitRes = get(unitPath(target.unidadeId));
-      let tUnit = tUnitRes != null ? tUnitRes.data : {};
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let tURes = get(unitPath(target.unidadeId));
+      let tUnit = tURes != null ? tURes.data : {};
       let isNac = isAdminNacP(p);
       let tProv = !isNac ? resolveUnitProvinceId(tUnit) : '';
-      let tAnc = tUnit.get('ancestorIds', []).concat([target.unidadeId]);
+      let tJur = resolveUnitJurId(tUnit);
+      let tAnc = unitExtendedScopeIds(target.unidadeId, tUnit);
       return isVerifiedEmail()
-        && uRes != null
+        && u != null
         && isActiveP(p)
         && userId != request.auth.uid
-        && tUnitRes != null
-        && target.unidadeAncestorIds == tAnc
+        && tURes != null
+        && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, tUnit)
         && (
           (isNac && (
             !isNationalAssignment(target)
             || ('lastAuditLogId' in target && hasValidPromotionAuditLog(userId, target.lastAuditLogId, 'USER_PROVISION'))
           ))
-          || (!isNac && isSectorOpenAtLeast2(target.unidadeId, tProv) && canAdminWriteTargetUserP(p, target, tProv, tAnc))
+          || (!isNac && isSectorOpenAtLeast2WithJur(target.unidadeId, tJur, tProv) && canAdminWriteTargetUserP(p, target, tProv, tAnc))
         );
     }
 
     function allowUserUpdateByAdmin(userId, target, prev) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let tUnitRes = get(unitPath(target.unidadeId));
-      let tUnit = tUnitRes != null ? tUnitRes.data : {};
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let tURes = get(unitPath(target.unidadeId));
+      let tUnit = tURes != null ? tURes.data : {};
       let isNac = isAdminNacP(p);
       let tProv = !isNac ? resolveUnitProvinceId(tUnit) : '';
-      let tAnc = tUnit.get('ancestorIds', []).concat([target.unidadeId]);
+      let tJur = resolveUnitJurId(tUnit);
+      let tAnc = unitExtendedScopeIds(target.unidadeId, tUnit);
       return isVerifiedEmail()
-        && uRes != null
+        && u != null
         && isActiveP(p)
         && target.uid == prev.uid
         && target.email == prev.email
         && (!('createdAt' in prev) || target.createdAt == prev.createdAt)
         && target.updatedAt == request.time
-        && tUnitRes != null
-        && target.unidadeAncestorIds == tAnc
+        && tURes != null
+        && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, tUnit)
         && target.diff(prev).affectedKeys().hasOnly([
           'nome', 'role', 'unidadeId', 'scopeType', 'scopeMode', 'scopeUnitId',
           'provinceIds', 'unidadeAncestorIds', 'estado', 'status', 'lastAuditLogId', 'updatedAt'
@@ -1001,7 +1224,7 @@ service cloud.firestore {
           ))
           || (
             !isNac
-            && isSectorOpenAtLeast2(target.unidadeId, tProv)
+            && isSectorOpenAtLeast2WithJur(target.unidadeId, tJur, tProv)
             && canNonNacUpdateUserP(p, target, prev, tProv, tAnc)
           )
         );
@@ -1048,76 +1271,173 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION: /units/{unitId} (HIERARCHY & LEGACY MIGRATION COMPATIBILITY)
+    // COLLECTION: /units/{unitId} (ORGANIC TOPOLOGY, DUAL ANCHORING & SUBTREE REORG)
     // =========================================================================
-    function checkSubUnitParent(p, isNac, unitId, target) {
-      let supRes = get(unitPath(target.unidadeSuperiorId));
-      let supData = supRes != null ? supRes.data : {};
+    function checkUnitGeoRefs(target, skipUnchanged, prev) {
+      let munChanged = !skipUnchanged || target.municipalityId != prev.get('municipalityId', null);
+      let comChanged = !skipUnchanged || target.communeId != prev.get('communeId', null);
+      return (target.municipalityId == null || !munChanged || validMunRef(target.municipalityId, target.provinceId))
+        && (target.communeId == null || (target.municipalityId != null && (!comChanged || validComRef(target.communeId, target.municipalityId, target.provinceId))));
+    }
+
+    function isValidPostoUnderMun(target) {
+      let b = get(secIdxPath(target.municipalityId));
+      let a = getAfter(secIdxPath(target.municipalityId));
+      return (b == null || b.data.get('activeCount', 0) == 0)
+        && (a == null || a.data.get('activeCount', 0) == 0);
+    }
+
+    function isValidDualAnchorJurRes(target, supData, supId, jurId, jurRes) {
+      let supType = supData.get('tipoUnidade', '');
+      return jurRes != null
+        && jurRes.data.get('tipoUnidade', '') == 'COMANDO_MUNICIPAL'
+        && (target.estado != 'Ativa' || jurRes.data.get('estado', 'Ativa') == 'Ativa')
+        && (supType != 'COMANDO_MUNICIPAL' || jurId == supId)
+        && unitMatchesProvince(jurRes.data, target.provinceId)
+        && target.municipalityId != null
+        && target.municipalityId == jurRes.data.get('municipalityId', null)
+        && (supType != 'DIRECCAO_PROVINCIAL'
+            || supData.get('branchType', 'DELEGACAO_MININT') == 'DELEGACAO_MININT'
+            || target.get('branchType', '') == supData.get('branchType', ''));
+    }
+
+    function isValidDualAnchor(target, supData, supId, jurId) {
+      return jurId != ''
+        && isValidDualAnchorJurRes(target, supData, supId, jurId, getAfter(unitPath(jurId)));
+    }
+
+    function isValidUnitWithParentTopology(unitId, target, prev, isUpdate, supData) {
+      let supId = target.unidadeSuperiorId;
+      let supType = supData.get('tipoUnidade', '');
       let supAnc = supData.get('ancestorIds', []);
-      return target.unidadeSuperiorId != unitId
-        && supRes != null
+      let jurRaw = resolveUnitJurId(target);
+      let jurId = jurRaw is string ? jurRaw : '';
+      let t = target.tipoUnidade;
+      let legacyParentKept = isUpdate && prev.get('tipoUnidade', '') == t && prev.get('unidadeSuperiorId', null) == supId;
+      return supId != unitId
         && supAnc is list
         && !(unitId in supAnc)
-        && target.ancestorIds == supAnc.concat([target.unidadeSuperiorId])
+        && target.ancestorIds == supAnc.concat([supId])
+        && (target.estado != 'Ativa' || supData.get('estado', 'Ativa') == 'Ativa')
         && (
-          isNac
-          || (isAdminProvP(p) && target.provinceId in p.provinceIds && resolveUnitProvinceId(supData) in p.provinceIds)
-          || (isAdminMunP(p) && target.provinceId in pProvIds(p) && unitHasAnchor(target.unidadeSuperiorId, supData, pAnchorId(p)))
+          t in ['COMANDO_PROVINCIAL', 'OUTRA_UNIDADE']
+          || (t == 'DIRECCAO_PROVINCIAL' && supType == 'COMANDO_NACIONAL')
+          || (t == 'COMANDO_MUNICIPAL' && legacyParentKept)
+          || unitMatchesProvince(supData, target.provinceId)
+        )
+        && (
+          (t == 'COMANDO_PROVINCIAL' && supType == 'COMANDO_NACIONAL')
+          || (t == 'DIRECCAO_PROVINCIAL' && supType in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL'])
+          || (t == 'COMANDO_MUNICIPAL' && target.municipalityId != null && (legacyParentKept || supType == 'COMANDO_PROVINCIAL'))
+          || (t == 'ESQUADRA' && supType == 'COMANDO_MUNICIPAL'
+              && target.municipalityId != null && target.municipalityId == supData.get('municipalityId', null)
+              && (jurId == '' || jurId == supId))
+          || (t == 'POSTO_POLICIAL' && (
+              (supType == 'ESQUADRA' && target.municipalityId == supData.get('municipalityId', null))
+              || (supType == 'COMANDO_MUNICIPAL'
+                  && target.municipalityId != null
+                  && target.municipalityId == supData.get('municipalityId', null)
+                  && isValidPostoUnderMun(target))
+            ))
+          || (isDualAnchoredType(t)
+              && supType in ['DIRECCAO_PROVINCIAL', 'COMANDO_MUNICIPAL']
+              && isValidDualAnchor(target, supData, supId, jurId))
+          || (t == 'OUTRA_UNIDADE' && supType != 'POSTO_POLICIAL')
         );
+    }
+
+    function checkParentTopology(unitId, target, prev, isUpdate, supRes) {
+      return supRes != null && isValidUnitWithParentTopology(unitId, target, prev, isUpdate, supRes.data);
+    }
+
+    function isEsquadraIndexedActive(unitId, munId) {
+      let si = getAfter(secIdxPath(munId));
+      return si != null
+        && si.data.get('activeCount', 0) >= 1
+        && unitId in si.data.get('activeEsquadraIds', []);
+    }
+
+    function isValidUnitTopologyRules(unitId, target, prev, isUpdate) {
+      let supId = target.unidadeSuperiorId;
+      let t = target.tipoUnidade;
+      return (
+          (supId == null && target.ancestorIds.size() == 0 && t in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL', 'OUTRA_UNIDADE'])
+          || (supId != null && checkParentTopology(unitId, target, prev, isUpdate, getAfter(unitPath(supId))))
+        )
+        && (t != 'ESQUADRA' || target.estado != 'Ativa' || target.municipalityId == null || isEsquadraIndexedActive(unitId, target.municipalityId));
+    }
+
+    function allowUnitCreateNonNacScope(unitId, target, p, supId, jurId) {
+      let polUnitId = (jurId is string && jurId != '') ? jurId : (supId != null ? supId : unitId);
+      let supRes = supId != null ? get(unitPath(supId)) : null;
+      return isSectorOpen2NoJur(polUnitId, target.provinceId)
+        && (supId == null || supRes != null)
+        && (
+          (isAdminProvP(p) && target.provinceId in p.provinceIds
+            && (supId == null || unitMatchesProvince(supRes.data, target.provinceId)))
+          || (supId != null && isAdminMunP(p) && target.provinceId in pProvIds(p)
+            && unitHasAnchor(supId, supRes.data, pAnchorId(p)))
+        );
+    }
+
+    function allowUnitCreateScope(unitId, target, p) {
+      return isAdminNacP(p) || allowUnitCreateNonNacScope(unitId, target, p, target.unidadeSuperiorId, resolveUnitJurId(target));
     }
 
     function allowUnitCreate(unitId, target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let isNac = isAdminNacP(p);
+      let u = callerRes();
       return isVerifiedEmail()
-        && uRes != null
-        && isActiveP(p)
-        && (isNac || isSectorOpenAtLeast2(unitId, target.provinceId))
+        && u != null
+        && isActiveP(u.data)
+        && (target.estado == 'Ativa' ? isActiveProvinceRef(target.provinceId) : existsProvinceRef(target.provinceId))
+        && isValidUnitTopologyRules(unitId, target, {}, false)
+        && allowUnitCreateScope(unitId, target, u.data);
+    }
+
+    function allowUnitUpdateNonNacScope(unitId, target, prev, p, prevProv) {
+      let sameProv = prevProv == target.provinceId;
+      return isSectorOpenAtLeast2WithJur(unitId, resolveUnitJurId(target), target.provinceId)
+        && (sameProv || !isPolDocInvalidOrLocked('prov_' + prevProv))
         && (
-          (target.unidadeSuperiorId == null
-            && target.ancestorIds.size() == 0
-            && (isNac || (isAdminProvP(p) && target.provinceId in p.provinceIds)))
-          || (target.unidadeSuperiorId != null && checkSubUnitParent(p, isNac, unitId, target))
+          (isAdminProvP(p) && target.provinceId in p.provinceIds && (sameProv || prevProv in p.provinceIds))
+          || (
+            (isAdminMunP(p) || isLegacyExactAdminP(p))
+            && target.provinceId in pProvIds(p)
+            && (isAdminMunP(p) ? unitHasAnchor(unitId, prev, pAnchorId(p)) : unitId == p.unidadeId)
+          )
         );
     }
 
-    function allowUnitPolicyUpdate(unitId, newProv, oldProv) {
-      let uRes = get(secPolicyPath('unit_' + unitId));
-      let npRes = get(secPolicyPath('prov_' + newProv));
-      let opRes = (oldProv == '' || oldProv == newProv) ? npRes : get(secPolicyPath('prov_' + oldProv));
-      return (npRes == null || isValidPolicyState(npRes.data))
-        && (opRes == null || isValidPolicyState(opRes.data))
-        && (uRes != null
-            ? (isValidPolicyState(uRes.data) && uRes.data.level >= 2)
-            : (npRes == null || npRes.data.level >= 2));
+    function allowUnitUpdateScope(unitId, target, prev, p) {
+      return isAdminNacP(p) || allowUnitUpdateNonNacScope(unitId, target, prev, p, resolveUnitProvinceId(prev));
+    }
+
+    function isOldEsquadraCleared(unitId, munId) {
+      let oldSi = getAfter(secIdxPath(munId));
+      return oldSi == null || !(unitId in oldSi.data.get('activeEsquadraIds', []));
     }
 
     function allowUnitUpdate(unitId, target, prev) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let isNac = isAdminNacP(p);
-      let prevProv = resolveUnitProvinceId(prev);
-      let anchor = pAnchorId(p);
+      let u = callerRes();
+      let oldEsquadraDeactivated = prev.get('tipoUnidade', '') == 'ESQUADRA'
+        && prev.get('municipalityId', null) != null
+        && (target.estado != 'Ativa' || target.tipoUnidade != 'ESQUADRA' || target.municipalityId != prev.municipalityId);
       return isVerifiedEmail()
-        && uRes != null
-        && isActiveP(p)
-        && isValidUnitHierarchy(unitId, target)
-        && isValidUnitGeographyRefs(target)
-        && (isNac || allowUnitPolicyUpdate(unitId, target.provinceId, prevProv))
+        && u != null
+        && isActiveP(u.data)
+        && (target.estado == 'Ativa' ? isActiveProvinceRef(target.provinceId) : existsProvinceRef(target.provinceId))
+        && checkUnitGeoRefs(target, true, prev)
+        && isValidUnitTopologyRules(unitId, target, prev, true)
+        && (!oldEsquadraDeactivated || isOldEsquadraCleared(unitId, prev.municipalityId))
         && (!('createdAt' in prev) || target.createdAt == prev.createdAt)
         && target.updatedAt == request.time
         && target.diff(prev).affectedKeys().hasOnly([
-          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade',
+          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
           'municipalityId', 'communeId', 'unidadeSuperiorId', 'ancestorIds',
+          'jurisdictionCommandId', 'delegacaoMunicipalId',
           'coordenadas', 'estado', 'updatedAt'
         ])
-        && (
-          isNac
-          || (isAdminProvP(p) && prevProv in p.provinceIds && target.provinceId in p.provinceIds)
-          || (isAdminMunP(p) && target.provinceId in pProvIds(p) && (unitId == anchor || ('ancestorIds' in prev && prev.ancestorIds is list && anchor in prev.ancestorIds)))
-          || (isLegacyExactAdminP(p) && unitId == p.unidadeId && target.provinceId in pProvIds(p))
-        );
+        && allowUnitUpdateScope(unitId, target, prev, u.data);
     }
 
     match /units/{unitId} {
@@ -1128,9 +1448,10 @@ service cloud.firestore {
         && isValidUnit(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && isValidUnitGeographyRefs(incoming())
+        && checkUnitGeoRefs(incoming(), false, {})
         && (
-          (
+          allowUnitCreate(unitId, incoming())
+          || (
             isVerifiedEmail()
             && isBootstrapPending()
             && existsAfter(bootstrapPath())
@@ -1140,7 +1461,6 @@ service cloud.firestore {
             && incoming().unidadeSuperiorId == null
             && incoming().ancestorIds.size() == 0
           )
-          || allowUnitCreate(unitId, incoming())
         );
 
       allow update: if isValidId(unitId)
@@ -1157,32 +1477,36 @@ service cloud.firestore {
       return isActiveP(p)
         && !isAuditorP(p)
         && provinceId == resolveUnitProvinceId(uDoc)
-        && ancestorIds == (uDoc.get('ancestorIds', []) is list ? uDoc.ancestorIds : []).concat([unitId])
+        && hasExpectedDocAncestors(ancestorIds, unitId, uDoc)
         && canWriteUnitScopeFastP(p, unitId, uDoc, provinceId);
     }
 
     function allowPiiCreate(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
+      let jurId = resolveUnitJurId(uDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
-        && (isAdminNacP(p) || target.entityType == 'audit_logs' || !isSectorLocked(target.unidadeId, target.provinceId))
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data);
+        && (isAdminNacP(p) || target.entityType == 'audit_logs' || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
 
     function allowPiiUpdate(target, prev) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
+      let jurId = resolveUnitJurId(uDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
         && target.entityType == prev.entityType
         && target.entityId == prev.entityId
-        && (isAdminNacP(p) || !isSectorLocked(target.unidadeId, target.provinceId))
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data);
+        && (isAdminNacP(p) || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
 
     function canReadNonAuditorScopedAuth(d) {
@@ -1221,37 +1545,41 @@ service cloud.firestore {
     // COLLECTION: /personnel/{personId} (PII HIDDEN FROM AUDITORS AT DB LAYER)
     // =========================================================================
     function allowPersonnelCreate(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
+      let jurId = resolveUnitJurId(uDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
-        && isSectorAllowedFullWriteP(p, target.unidadeId, target.provinceId)
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data);
+        && isSectorAllowedFullWriteWithJurP(p, target.unidadeId, jurId, target.provinceId)
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
 
     function allowPersonnelUpdate(target, prev) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
       let sameUnit = target.unidadeId == prev.unidadeId;
-      let prevUnitRes = sameUnit ? unitRes : get(unitPath(prev.unidadeId));
-      let prevProv = prev.get('provinceId', '') != '' ? prev.provinceId : (prevUnitRes != null ? resolveUnitProvinceId(prevUnitRes.data) : '');
+      let uRes = get(unitPath(target.unidadeId));
+      let prevRes = sameUnit ? uRes : get(unitPath(prev.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
+      let prevDoc = prevRes != null ? prevRes.data : {};
+      let prevProv = prev.get('provinceId', '') != '' ? prev.provinceId : resolveUnitProvinceId(prevDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
-        && prevUnitRes != null
+        && prevRes != null
         && (!('createdAt' in prev) || target.createdAt == prev.createdAt)
         && target.updatedAt == request.time
         && target.diff(prev).affectedKeys().hasOnly([
           'nomeCompleto', 'numeroMatricula', 'cargo', 'unidadeId',
           'provinceId', 'unidadeAncestorIds', 'estado', 'updatedAt'
         ])
-        && isSectorAllowedFullWriteP(p, target.unidadeId, target.provinceId)
-        && (isAdminNacP(p) || sameUnit || !isSectorLocked(prev.unidadeId, prevProv))
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data)
-        && (sameUnit || canWriteUnitScopeFastP(p, prev.unidadeId, prevUnitRes.data, prevProv));
+        && isSectorAllowedFullWriteWithJurP(p, target.unidadeId, resolveUnitJurId(uDoc), target.provinceId)
+        && (isAdminNacP(p) || sameUnit || !isSectorLockedWithJur(prev.unidadeId, resolveUnitJurId(prevDoc), prevProv))
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc)
+        && (sameUnit || canWriteUnitScopeFastP(p, prev.unidadeId, prevDoc, prevProv));
     }
 
     match /personnel/{personId} {
@@ -1272,76 +1600,85 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION: /inventory/{assetId} (NO DELETE + LEVEL/LOCKDOWN POLICY)
+    // COLLECTION: /inventory/{assetId} (NO DELETE + LEVEL/LOCKDOWN + JUR PROPAGATION)
     // =========================================================================
     function allowInventoryCreate(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
+      let jurId = resolveUnitJurId(uDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
-        && isSectorAllowedFullWriteP(p, target.unidadeId, target.provinceId)
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data);
+        && target.estado != 'Abatido'
+        && isSectorAllowedFullWriteWithJurP(p, target.unidadeId, jurId, target.provinceId)
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
 
-    function allowInventoryPol(target, prev, pol, isCross, isAbate) {
-      return isValidPolicyState(pol)
-        && (!isAbate || (pol.level == 4 && pol.requireDualCheckAbate == true))
-        && (!isCross || pol.allowCrossUnitTransfers == true)
-        && (
-          pol.level >= 2
-          || (
-            !isCross
-            && !isAbate
-            && target.estado in ['Em Arrecadação', 'Em Manutenção']
-            && !target.diff(prev).affectedKeys().hasAny([
-              'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao'
-            ])
-          )
+    function allowInventoryPolRest(target, prev, pol, isCross, isAbate) {
+      let lvl1Ok = !isCross
+        && !isAbate
+        && target.estado in ['Em Arrecadação', 'Em Manutenção']
+        && !target.diff(prev).affectedKeys().hasAny([
+          'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao'
+        ]);
+      return pol.get('level', 0) in (isAbate ? [4] : (lvl1Ok ? [1, 2, 3, 4] : [2, 3, 4]))
+        && pol.get('lockdown', null) == false
+        && pol.get('allowCrossUnitTransfers', null) in (isCross ? [true] : [true, false])
+        && pol.get('requireDualCheckAbate', null) in (isAbate ? [true] : [true, false]);
+    }
+
+    function checkInventoryTgtRes(target, prev, isCross, isAbate, uR, jR, pR) {
+      return uR != null
+        ? (allowInventoryPolRest(target, prev, uR.data, isCross, isAbate) && polNotLockedOrNull(jR) && polNotLockedOrNull(pR))
+        : (jR != null
+            ? (allowInventoryPolRest(target, prev, jR.data, isCross, isAbate) && polNotLockedOrNull(pR))
+            : (pR != null
+                ? allowInventoryPolRest(target, prev, pR.data, isCross, isAbate)
+                : (!isAbate && !isCross)));
+    }
+
+    function allowInventoryTgtPolicy(target, prev, newJur, oldJur, oldProv, isCross, isAbate) {
+      return (!isCross || allowsCrossUnitTransferPolicyWithJur(prev.unidadeId, oldJur, oldProv))
+        && checkInventoryTgtRes(
+          target, prev, isCross, isAbate,
+          get(secPolicyPath('unit_' + target.unidadeId)),
+          jurPolRes(newJur),
+          get(secPolicyPath('prov_' + target.provinceId))
         );
     }
 
-    function allowInventoryTgtPolicy(target, prev, oldProv, isCross, isAbate) {
-      let uRes = get(secPolicyPath('unit_' + target.unidadeId));
-      let pRes = get(secPolicyPath('prov_' + target.provinceId));
-      return (!isCross || allowsCrossUnitTransferPolicy(prev.unidadeId, oldProv))
-        && (uRes != null
-            ? (allowInventoryPol(target, prev, uRes.data, isCross, isAbate) && (pRes == null || isPolNotLocked(pRes.data)))
-            : (pRes != null ? allowInventoryPol(target, prev, pRes.data, isCross, isAbate) : (!isAbate && !isCross)));
+    function allowInventoryUpdateScope(target, prev, p, newUnit, oldUnit, isCross) {
+      let newJur = resolveUnitJurId(newUnit);
+      let oldJur = resolveUnitJurId(oldUnit);
+      let oldProv = prev.get('provinceId', '') != '' ? prev.provinceId : fastUnitProvinceId(oldUnit);
+      let isAbate = target.estado == 'Abatido' && prev.estado != 'Abatido';
+      return target.provinceId == fastUnitProvinceId(newUnit)
+        && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, newUnit)
+        && (
+          (isAdminNacP(p) && !isAbate && !isCross)
+          || allowInventoryTgtPolicy(target, prev, newJur, oldJur, oldProv, isCross, isAbate)
+        )
+        && canWriteTwoUnitsFastP(p, target.unidadeId, newUnit, target.provinceId, prev.unidadeId, oldUnit, oldProv);
+    }
+
+    function allowInventoryUpdateWithUnits(target, prev, p, newURes, oldURes, isCross) {
+      return newURes != null
+        && oldURes != null
+        && isActiveP(p)
+        && allowInventoryUpdateScope(target, prev, p, newURes.data, oldURes.data, isCross)
+        && !target.diff(prev).affectedKeys().hasAny(['createdAt'])
+        && (!isOperadorP(p) || !target.diff(prev).affectedKeys().hasAny([
+          'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao'
+        ]));
     }
 
     function allowInventoryUpdate(target, prev) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let newURes = get(unitPath(target.unidadeId));
-      let isCross = target.unidadeId != prev.unidadeId;
-      let oldURes = isCross ? get(unitPath(prev.unidadeId)) : newURes;
-      let newUnit = newURes != null ? newURes.data : {};
-      let oldUnit = oldURes != null ? oldURes.data : {};
-      let oldProv = prev.get('provinceId', '') != '' ? prev.provinceId : fastUnitProvinceId(oldUnit);
-      let isAbate = target.estado == 'Abatido' && prev.estado != 'Abatido';
+      let u = callerRes();
       return isVerifiedEmail()
-        && uRes != null
-        && newURes != null
-        && oldURes != null
-        && isActiveP(p)
-        && target.provinceId == fastUnitProvinceId(newUnit)
-        && target.unidadeAncestorIds == newUnit.get('ancestorIds', []).concat([target.unidadeId])
-        && (
-          (isAdminNacP(p) && !isAbate && !isCross)
-          || allowInventoryTgtPolicy(target, prev, oldProv, isCross, isAbate)
-        )
-        && (isCross
-            ? canWriteTwoUnitsFastP(p, target.unidadeId, newUnit, target.provinceId, prev.unidadeId, oldUnit, oldProv)
-            : canWriteUnitScopeFastP(p, target.unidadeId, newUnit, target.provinceId))
-        && !target.diff(prev).affectedKeys().hasAny(['createdAt'])
-        && (
-          isAnyAdminP(p)
-          || (isOperadorP(p) && !target.diff(prev).affectedKeys().hasAny([
-            'numeroSerie', 'categoria', 'marca', 'modelo', 'dataAquisicao'
-          ]))
-        );
+        && u != null
+        && allowInventoryUpdateWithUnits(target, prev, u.data, get(unitPath(target.unidadeId)), get(unitPath(prev.unidadeId)), target.unidadeId != prev.unidadeId);
     }
 
     match /inventory/{assetId} {
@@ -1367,70 +1704,95 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION: /movements/{movementId} (APPEND-ONLY IMMUTABLE + SECTOR POLICY)
+    // COLLECTION: /movements/{movementId} (APPEND-ONLY IMMUTABLE + <= 10 READS)
     // =========================================================================
-    function allowOriginPol(target, pol) {
-      return isValidPolicyState(pol)
-        && (
-          target.tipo in ['Devolução', 'Manutenção']
-          || (pol.level >= 2 && (
-            target.tipo in ['Entrada', 'Atribuição']
-            || (target.tipo == 'Transferência' && pol.allowCrossUnitTransfers == true)
-            || (target.tipo == 'Abate' && pol.level == 4 && pol.requireDualCheckAbate == true && target.docReferencia.size() >= 4)
-          ))
-        );
+    function allowOriginPolRest(target, pol) {
+      return pol.get('level', 0) in (
+          target.tipo == 'Abate' ? [4]
+          : (target.tipo in ['Devolução', 'Manutenção'] ? [1, 2, 3, 4] : [2, 3, 4])
+        )
+        && pol.get('lockdown', null) == false
+        && pol.get('allowCrossUnitTransfers', null) in (target.tipo == 'Transferência' ? [true] : [true, false])
+        && pol.get('requireDualCheckAbate', null) in (target.tipo == 'Abate' ? [true] : [true, false])
+        && (target.tipo != 'Abate' || target.docReferencia.size() >= 4);
     }
 
-    function allowMovementOriginPolicy(target, origProv) {
-      let uRes = get(secPolicyPath('unit_' + target.unidadeOrigemId));
-      let pRes = get(secPolicyPath('prov_' + origProv));
-      return uRes != null
-        ? (allowOriginPol(target, uRes.data) && (pRes == null || isPolNotLocked(pRes.data)))
-        : (pRes != null ? allowOriginPol(target, pRes.data) : (target.tipo in ['Entrada', 'Atribuição', 'Devolução', 'Manutenção']));
+    function checkMovementOriginRes(target, uR, jR, pR) {
+      return uR != null
+        ? (allowOriginPolRest(target, uR.data) && polNotLockedOrNull(jR) && polNotLockedOrNull(pR))
+        : (jR != null
+            ? (allowOriginPolRest(target, jR.data) && polNotLockedOrNull(pR))
+            : (pR != null
+                ? allowOriginPolRest(target, pR.data)
+                : (target.tipo in ['Entrada', 'Atribuição', 'Devolução', 'Manutenção'])));
     }
 
-    function allowMovementDestPolicy(target, destProv) {
-      return target.tipo == 'Transferência'
-        ? allowsCrossUnitTransferPolicy(target.unidadeDestinoId, destProv)
-        : !isSectorLocked(target.unidadeDestinoId, destProv);
+    function allowMovementOriginPolicy(target, origProv, origJur) {
+      return checkMovementOriginRes(
+        target,
+        get(secPolicyPath('unit_' + target.unidadeOrigemId)),
+        jurPolRes(origJur),
+        get(secPolicyPath('prov_' + origProv))
+      );
     }
 
-    function allowMovementWithUnits(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let origURes = get(unitPath(target.unidadeOrigemId));
+    function checkDestPolicyRes(isTransfer, uR, jR, pR) {
+      return !isTransfer
+        ? (polValidOrNull(uR) && polValidOrNull(jR) && polValidOrNull(pR))
+        : (uR != null
+            ? (validCrossTransfer(uR.data) && polValidOrNull(jR) && polValidOrNull(pR))
+            : (jR != null
+                ? (validCrossTransfer(jR.data) && polValidOrNull(pR))
+                : (pR != null && validCrossTransfer(pR.data))));
+    }
+
+    function allowMovementDestPolicy(target, destProv, destJur) {
+      return checkDestPolicyRes(
+        target.tipo == 'Transferência',
+        get(secPolicyPath('unit_' + target.unidadeDestinoId)),
+        jurPolRes(destJur),
+        get(secPolicyPath('prov_' + destProv))
+      );
+    }
+
+    function allowMovementPoliciesAndScope(target, p, origDoc, destDoc) {
       let same = target.unidadeDestinoId == target.unidadeOrigemId;
-      let destURes = same ? origURes : get(unitPath(target.unidadeDestinoId));
-      let origDoc = origURes != null ? origURes.data : {};
-      let destDoc = destURes != null ? destURes.data : {};
       let origFastProv = fastUnitProvinceId(origDoc);
       let destFastProv = fastUnitProvinceId(destDoc);
-      let afterAssetRes = getAfter(/databases/$(database)/documents/inventory/$(target.bemId));
-      return isVerifiedEmail()
-        && uRes != null
-        && origURes != null
-        && destURes != null
-        && isActiveP(p)
-        && target.registadoPorUid == request.auth.uid
-        && exists(/databases/$(database)/documents/inventory/$(target.bemId))
-        && afterAssetRes != null
-        && origFastProv in target.provinceScopeIds
+      return origFastProv in target.provinceScopeIds
         && (same || destFastProv in target.provinceScopeIds)
-        && target.ancestorScopeIds.hasAll(origDoc.get('ancestorIds', []).concat([target.unidadeOrigemId]))
-        && (same || target.ancestorScopeIds.hasAll(destDoc.get('ancestorIds', []).concat([target.unidadeDestinoId])))
-        && afterAssetRes.data.unidadeId == target.unidadeDestinoId
-        && afterAssetRes.data.estado == target.estadoBemResultante
-        && (same
-            ? canWriteUnitScopeFastP(p, target.unidadeOrigemId, origDoc, origFastProv)
-            : canWriteTwoUnitsFastP(p, target.unidadeOrigemId, origDoc, origFastProv, target.unidadeDestinoId, destDoc, destFastProv))
+        && canWriteTwoUnitsFastP(p, target.unidadeOrigemId, origDoc, origFastProv, target.unidadeDestinoId, destDoc, destFastProv)
         && (
           (isAdminNacP(p) && target.tipo != 'Abate' && target.tipo != 'Transferência')
           || (
-            allowMovementOriginPolicy(target, origFastProv)
+            allowMovementOriginPolicy(target, origFastProv, resolveUnitJurId(origDoc))
             && ((same && target.tipo != 'Transferência')
-                || allowMovementDestPolicy(target, destFastProv))
+                || allowMovementDestPolicy(target, destFastProv, resolveUnitJurId(destDoc)))
           )
         );
+    }
+
+    function allowMovementChecked(target, p, origDoc, destDoc, afterAssetRes) {
+      return afterAssetRes != null
+        && afterAssetRes.data.get('createdAt', null) != request.time
+        && target.ancestorScopeIds.hasAll(unitExtendedScopeIds(target.unidadeOrigemId, origDoc))
+        && (target.unidadeDestinoId == target.unidadeOrigemId || target.ancestorScopeIds.hasAll(unitExtendedScopeIds(target.unidadeDestinoId, destDoc)))
+        && afterAssetRes.data.unidadeId == target.unidadeDestinoId
+        && afterAssetRes.data.estado == target.estadoBemResultante
+        && allowMovementPoliciesAndScope(target, p, origDoc, destDoc);
+    }
+
+    function allowMovementWithUnits(target) {
+      let u = callerRes();
+      let origURes = get(unitPath(target.unidadeOrigemId));
+      let destURes = get(unitPath(target.unidadeDestinoId));
+      return isVerifiedEmail()
+        && u != null
+        && origURes != null
+        && destURes != null
+        && isActiveP(u.data)
+        && target.registadoPorUid == request.auth.uid
+        && allowMovementChecked(target, u.data, origURes.data, destURes.data, getAfter(/databases/$(database)/documents/inventory/$(target.bemId)));
     }
 
     match /movements/{movementId} {
@@ -1472,16 +1834,16 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // COLLECTION: /incidents/{incidentId} (REPORTABLE IN CONTAINMENT/LOCKDOWN, RESOLVED BY CENTRAL)
+    // COLLECTION: /incidents/{incidentId} & /incident_routings/{routingId}
     // =========================================================================
     function allowIncidentCreate(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
-        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, unitRes.data)
+        && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uRes.data)
         && (
           isAdminNacP(p)
           || (
@@ -1519,27 +1881,94 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function canReadRoutingP(p, r) {
+      let anchor = pAnchorId(p);
+      return isActiveP(p) && (
+        isNatP(p)
+        || (isProvScopeP(p) && r.provinceId in p.provinceIds)
+        || r.sourceUnitId == anchor
+        || r.primaryDiligenceUnitId == anchor
+        || r.technicalKnowledgeUnitId == anchor
+      );
+    }
+
+    function canReadRoutingAuth(r) {
+      let u = callerRes();
+      return isVerifiedEmail() && u != null && canReadRoutingP(u.data, r);
+    }
+
+    function isValidTechKnowledgeDir(techUnitId, provinceId) {
+      let tr = get(unitPath(techUnitId));
+      return tr != null
+        && tr.data.get('tipoUnidade', '') == 'DIRECCAO_PROVINCIAL'
+        && unitMatchesProvince(tr.data, provinceId);
+    }
+
+    function allowIncidentRoutingCreate(target, routingId) {
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let srcRes = get(unitPath(target.sourceUnitId));
+      let srcDoc = srcRes != null ? srcRes.data : {};
+      let incRes = getAfter(incidentPath(routingId));
+      return isVerifiedEmail()
+        && u != null
+        && srcRes != null
+        && isActiveP(p)
+        && !isAuditorP(p)
+        && target.provinceId == resolveUnitProvinceId(srcDoc)
+        && canWriteUnitScopeFastP(p, target.sourceUnitId, srcDoc, target.provinceId)
+        && incRes != null
+        && incRes.data.unidadeId == target.sourceUnitId
+        && (target.technicalKnowledgeUnitId == null || isValidTechKnowledgeDir(target.technicalKnowledgeUnitId, target.provinceId));
+    }
+
+    match /incident_routings/{routingId} {
+      allow get: if isValidId(routingId) && canReadRoutingAuth(existing());
+      allow list: if canReadRoutingAuth(existing());
+
+      allow create: if isValidId(routingId)
+        && isValidIncidentRouting(incoming(), routingId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && allowIncidentRoutingCreate(incoming(), routingId);
+
+      allow update: if isValidId(routingId)
+        && isNationalAdminAuth()
+        && isValidIncidentRouting(incoming(), routingId)
+        && incoming().incidentId == existing().incidentId
+        && incoming().sourceUnitId == existing().sourceUnitId
+        && incoming().provinceId == existing().provinceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['estado', 'severidade', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
     // =========================================================================
     // COLLECTION: /audit_logs/{logId} (APPEND-ONLY IMMUTABLE AUDIT TRAIL)
     // =========================================================================
     function allowAuditLogCreate(target) {
-      let uRes = callerRes();
-      let p = uRes != null ? uRes.data : {};
-      let unitRes = get(unitPath(target.unidadeId));
+      let u = callerRes();
+      let p = u != null ? u.data : {};
+      let uRes = get(unitPath(target.unidadeId));
+      let uDoc = uRes != null ? uRes.data : {};
       let isNac = isAdminNacP(p);
+      let jurId = resolveUnitJurId(uDoc);
       return isVerifiedEmail()
+        && u != null
         && uRes != null
-        && unitRes != null
         && (
-          (isNac && target.entidade == 'security_policies' && isActiveP(p))
+          (isNac && target.entidade in ['security_policies', 'provinces', 'municipalities', 'communes', 'units'] && isActiveP(p))
           || (
-            (isNac || target.acao == 'INCIDENT_CREATE' || !isSectorLocked(target.unidadeId, target.provinceId))
+            (isNac || target.acao == 'INCIDENT_CREATE' || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
             && allowUnitScopedDocWriteP(
               p,
               target.unidadeId,
               target.provinceId,
               target.unidadeAncestorIds,
-              unitRes.data
+              uDoc
             )
           )
         );

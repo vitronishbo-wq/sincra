@@ -9,8 +9,20 @@ import {
   type WriteBatch,
 } from 'firebase/firestore';
 import { normalizeProvinceId, provinceIdToLegacyName } from '../../../data/angolaGeography';
-import type { ActorContext, AuditAction, AuditLog, ProvinceId, SyncMetadata, Unit } from '../../../types';
+import type {
+  ActorContext,
+  AuditAction,
+  AuditLog,
+  BranchType,
+  ProvinceId,
+  SyncMetadata,
+  Unit,
+} from '../../../types';
 import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
+import {
+  buildExtendedAncestorIdsForUnit,
+  inferDefaultBranchType,
+} from '../../../utils/unitTopology';
 
 export function extractSyncMetadata(snap: QueryDocumentSnapshot<DocumentData>): SyncMetadata {
   const hasPendingWrites = snap.metadata.hasPendingWrites;
@@ -67,6 +79,27 @@ export function mapUnitData(
       ? data.unidadeSuperiorId
       : null;
 
+  const tipoUnidade =
+    data.tipoUnidade ?? (unidadeSuperiorId ? 'ESQUADRA' : 'COMANDO_PROVINCIAL');
+  const branchType = inferDefaultBranchType(
+    tipoUnidade,
+    typeof data.branchType === 'string' ? (data.branchType as BranchType) : null
+  );
+
+  const rawJurisdiction =
+    typeof data.jurisdictionCommandId === 'string' && data.jurisdictionCommandId.length > 0
+      ? data.jurisdictionCommandId
+      : typeof data.delegacaoMunicipalId === 'string' && data.delegacaoMunicipalId.length > 0
+        ? data.delegacaoMunicipalId
+        : tipoUnidade === 'ESQUADRA' && unidadeSuperiorId
+          ? unidadeSuperiorId
+          : null;
+
+  const delegacaoMunicipalId =
+    typeof data.delegacaoMunicipalId === 'string' && data.delegacaoMunicipalId.length > 0
+      ? data.delegacaoMunicipalId
+      : rawJurisdiction;
+
   const needsTerritorialMigration =
     !data.provinceId ||
     !data.tipoUnidade ||
@@ -79,8 +112,8 @@ export function mapUnitData(
     codigo: String(data.codigo ?? ''),
     provincia: provinceIdToLegacyName(provinceId),
     provinceId,
-    tipoUnidade:
-      data.tipoUnidade ?? (unidadeSuperiorId ? 'ESQUADRA' : 'COMANDO_PROVINCIAL'),
+    tipoUnidade,
+    branchType,
     municipalityId:
       typeof data.municipalityId === 'string' && data.municipalityId.length > 0
         ? data.municipalityId
@@ -91,6 +124,8 @@ export function mapUnitData(
         : null,
     unidadeSuperiorId,
     ancestorIds: Array.isArray(data.ancestorIds) ? data.ancestorIds.map(String) : [],
+    jurisdictionCommandId: rawJurisdiction,
+    delegacaoMunicipalId,
     coordenadas,
     estado: data.estado === 'Inativa' ? 'Inativa' : 'Ativa',
     needsTerritorialMigration,
@@ -110,9 +145,13 @@ export async function fetchUnitSnapshot(db: Firestore, unitId: string): Promise<
   });
 }
 
-export function buildUnitAncestorChain(unit: Pick<Unit, 'id' | 'ancestorIds'> | null | undefined): string[] {
-  if (!unit) return [];
-  return Array.from(new Set([...unit.ancestorIds, unit.id]));
+export function buildUnitAncestorChain(
+  unit:
+    | Pick<Unit, 'id' | 'ancestorIds' | 'jurisdictionCommandId' | 'delegacaoMunicipalId'>
+    | null
+    | undefined
+): string[] {
+  return buildExtendedAncestorIdsForUnit(unit);
 }
 
 export function appendPiiRecordToBatch(

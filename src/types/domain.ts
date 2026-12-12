@@ -1,6 +1,6 @@
 import type { ProvinceId } from './geography';
 import type { AnyUserRole, RoleCode, ScopeMode, ScopeType } from './jurisdiction';
-import type { UnitCoordinates, UnitType } from './territorialUnit';
+import type { BranchType, UnitCoordinates, UnitType } from './territorialUnit';
 
 export const ANGOLA_PROVINCES = [
   'Bengo',
@@ -26,7 +26,8 @@ export const ANGOLA_PROVINCES = [
   'Zaire',
 ] as const;
 
-export type AngolaProvince = (typeof ANGOLA_PROVINCES)[number];
+export type OfficialAngolaProvince = (typeof ANGOLA_PROVINCES)[number];
+export type AngolaProvince = string;
 
 export type SyncStatus = 'Confirmado' | 'Pendente';
 
@@ -91,10 +92,13 @@ export interface Unit {
   provincia: AngolaProvince;
   provinceId: ProvinceId;
   tipoUnidade: UnitType;
+  branchType?: BranchType;
   municipalityId: string | null;
   communeId: string | null;
   unidadeSuperiorId: string | null;
   ancestorIds: string[];
+  jurisdictionCommandId?: string | null;
+  delegacaoMunicipalId?: string | null;
   coordenadas: UnitCoordinates | null;
   estado: UnitStatus;
   needsTerritorialMigration?: boolean;
@@ -109,9 +113,12 @@ export interface CreateUnitInput {
   provincia?: AngolaProvince;
   provinceId: ProvinceId;
   tipoUnidade: UnitType;
+  branchType?: BranchType;
   municipalityId: string | null;
   communeId: string | null;
   unidadeSuperiorId: string | null;
+  jurisdictionCommandId?: string | null;
+  delegacaoMunicipalId?: string | null;
   coordenadas: UnitCoordinates | null;
   estado: UnitStatus;
 }
@@ -265,6 +272,7 @@ export type AuditAction =
   | 'BOOTSTRAP_ADMIN'
   | 'UNIT_CREATE'
   | 'UNIT_UPDATE'
+  | 'UNIT_REPARENT'
   | 'UNIT_MIGRATE'
   | 'PERSONNEL_CREATE'
   | 'PERSONNEL_UPDATE'
@@ -274,6 +282,8 @@ export type AuditAction =
   | 'ASSET_UPDATE'
   | 'MOVEMENT_REGISTER'
   | 'CATALOG_SEED'
+  | 'PROVINCE_CREATE'
+  | 'PROVINCE_UPDATE'
   | 'MUNICIPALITY_CREATE'
   | 'MUNICIPALITY_UPDATE'
   | 'COMMUNE_CREATE'
@@ -294,10 +304,12 @@ export interface AuditLog {
     | 'inventory'
     | 'movements'
     | 'system'
+    | 'provinces'
     | 'municipalities'
     | 'communes'
     | 'security_policies'
-    | 'incidents';
+    | 'incidents'
+    | 'incident_routings';
   entidadeId: string;
   unidadeId: string;
   provinceId?: ProvinceId;

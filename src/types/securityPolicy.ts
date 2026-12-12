@@ -1,6 +1,7 @@
 import type { ProvinceId } from './geography';
 import type { RoleCode } from './jurisdiction';
 import type { MovementType, SyncMetadata } from './domain';
+import type { BranchType } from './territorialUnit';
 
 export const SECURITY_LEVELS = [1, 2, 3, 4] as const;
 export type SecurityLevel = (typeof SECURITY_LEVELS)[number];
@@ -125,10 +126,13 @@ export type IncidentSeverity = 'BAIXA' | 'MEDIA' | 'ALTA' | 'CRITICA';
 export type IncidentStatus = 'ABERTO' | 'EM_CONTENCAO' | 'RESOLVIDO';
 export type IncidentCategory =
   | 'EXTRAVIO'
+  | 'ROUBO'
   | 'VIOLACAO_ACESSO'
   | 'DIVERGENCIA_INVENTARIO'
   | 'BLOQUEIO_EMERGENCIA'
   | 'OUTRO';
+
+export type TechnicalKnowledgeStatus = 'NAO_APLICAVEL' | 'ENCAMINHADO' | 'PENDENTE_DIRECCAO';
 
 export const INCIDENT_SEVERITIES: readonly IncidentSeverity[] = [
   'BAIXA',
@@ -145,6 +149,7 @@ export const INCIDENT_STATUSES: readonly IncidentStatus[] = [
 
 export const INCIDENT_CATEGORIES: readonly IncidentCategory[] = [
   'EXTRAVIO',
+  'ROUBO',
   'VIOLACAO_ACESSO',
   'DIVERGENCIA_INVENTARIO',
   'BLOQUEIO_EMERGENCIA',
@@ -153,6 +158,7 @@ export const INCIDENT_CATEGORIES: readonly IncidentCategory[] = [
 
 export const INCIDENT_CATEGORY_LABELS: Record<IncidentCategory, string> = {
   EXTRAVIO: 'Extravio / Desaparecimento',
+  ROUBO: 'Furto / Roubo de Bem Patrimonial',
   VIOLACAO_ACESSO: 'Violação de Acesso / Credenciais',
   DIVERGENCIA_INVENTARIO: 'Divergência de Inventário',
   BLOQUEIO_EMERGENCIA: 'Bloqueio de Emergência (Lockdown)',
@@ -171,11 +177,34 @@ export interface SecurityIncident {
   unidadeAncestorIds: string[];
   assetId: string | null;
   triggeredLockdown: boolean;
+  primaryDiligenceUnitId?: string | null;
+  technicalKnowledgeUnitId?: string | null;
+  technicalKnowledgeStatus?: TechnicalKnowledgeStatus;
+  unitBranchType?: BranchType | null;
   reportedByUid: string;
   reportedByNome: string;
   resolvedByUid: string | null;
   resolvedByNome: string | null;
   resolucaoNotas: string;
+  createdAt: string;
+  updatedAt: string;
+  syncMeta: SyncMetadata;
+}
+
+export interface IncidentRouting {
+  id: string; // Determinístico = incidentId
+  incidentId: string;
+  categoria: IncidentCategory;
+  severidade: IncidentSeverity;
+  estado: IncidentStatus;
+  sourceUnitId: string;
+  provinceId: ProvinceId;
+  branchType: BranchType;
+  primaryDiligenceUnitId: string;
+  technicalKnowledgeUnitId: string | null;
+  technicalKnowledgeStatus: TechnicalKnowledgeStatus;
+  requiresCentralSupervision: boolean;
+  createdByUid: string;
   createdAt: string;
   updatedAt: string;
   syncMeta: SyncMetadata;

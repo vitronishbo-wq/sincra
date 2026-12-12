@@ -1,7 +1,7 @@
 import {
   BookOpen,
-  Building2,
   Database,
+  GitBranch,
   MapPin,
   Plus,
   RefreshCw,
@@ -10,29 +10,29 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { AngolaMap } from '../../components/AngolaMap';
+import { ReparentUnitModal } from '../../components/ReparentUnitModal';
 import { SyncBadge } from '../../components/SyncBadge';
-import { TerritorySelector } from '../../components/TerritorySelector';
-import { PROVINCES, PROVINCE_BY_ID } from '../../data/angolaGeography';
+import { UnitFormModal } from '../../components/UnitFormModal';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../../data/angolaGeography';
 import { getRepositories } from '../../services/repositories';
 import {
-  UNIT_STATUSES,
+  BRANCH_TYPE_LABELS,
   UNIT_TYPES,
   UNIT_TYPE_LABELS,
   type ActorContext,
   type Commune,
-  type CoordinateVerification,
   type Municipality,
+  type Province,
   type ProvinceId,
   type TerritorialCatalogLog,
   type Unit,
-  type UnitStatus,
   type UnitType,
 } from '../../types';
-import { isValidAngolaCoordinates } from '../../utils/provinceGeometry';
 
 interface CentralTerritoryPageProps {
   actor: ActorContext;
   units: Unit[];
+  provinces?: Province[];
   municipalities: Municipality[];
   communes: Commune[];
   catalogLogs: TerritorialCatalogLog[];
@@ -42,12 +42,17 @@ interface CentralTerritoryPageProps {
 export function CentralTerritoryPage({
   actor,
   units,
+  provinces,
   municipalities,
   communes,
   catalogLogs,
   onError,
 }: CentralTerritoryPageProps) {
   const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const munMap = useMemo(() => new Map(municipalities.map((m) => [m.id, m.name])), [municipalities]);
   const comMap = useMemo(() => new Map(communes.map((c) => [c.id, c.name])), [communes]);
@@ -59,26 +64,19 @@ export function CentralTerritoryPage({
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Unit | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [nome, setNome] = useState('');
-  const [codigo, setCodigo] = useState('');
-  const [tipoUnidade, setTipoUnidade] = useState<UnitType>('ESQUADRA');
-  const [provinceId, setProvinceId] = useState<ProvinceId>('luanda');
-  const [municipalityId, setMunicipalityId] = useState<string | null>(null);
-  const [communeId, setCommuneId] = useState<string | null>(null);
-  const [unidadeSuperiorId, setUnidadeSuperiorId] = useState<string>('');
-  const [latInput, setLatInput] = useState('');
-  const [lngInput, setLngInput] = useState('');
-  const [coordVerification, setCoordVerification] = useState<CoordinateVerification>('PROVISIONAL');
-  const [estado, setEstado] = useState<UnitStatus>('Ativa');
+  const [modalSeq, setModalSeq] = useState(0);
+  const [reparentTarget, setReparentTarget] = useState<Unit | null>(null);
 
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
-  const [catEntity, setCatEntity] = useState<'municipality' | 'commune'>('municipality');
+  const [catEntity, setCatEntity] = useState<'province' | 'municipality' | 'commune'>('municipality');
   const [catProvinceId, setCatProvinceId] = useState<ProvinceId>('luanda');
   const [catMunicipalityId, setCatMunicipalityId] = useState<string>('');
   const [catName, setCatName] = useState('');
+  const [catProvCode, setCatProvCode] = useState('');
+  const [catProvCapital, setCatProvCapital] = useState('');
+  const [catProvRegion, setCatProvRegion] = useState('Nacional');
   const [catIsSeat, setCatIsSeat] = useState(false);
   const [catDiploma, setCatDiploma] = useState('Lei n.º 14/24');
   const [migrating, setMigrating] = useState(false);
@@ -123,79 +121,21 @@ export function CentralTerritoryPage({
     [catProvinceId, municipalities]
   );
 
+  const catalogProvinceCommunes = useMemo(
+    () => communes.filter((c) => c.provinceId === catProvinceId),
+    [catProvinceId, communes]
+  );
+
   const openCreate = () => {
     setEditing(null);
-    setNome('');
-    setCodigo('');
-    setTipoUnidade('COMANDO_PROVINCIAL');
-    setProvinceId(selectedProvinceFilter !== 'ALL' ? selectedProvinceFilter : 'luanda');
-    setMunicipalityId(null);
-    setCommuneId(null);
-    setUnidadeSuperiorId(actor.unidadeId);
-    setLatInput('');
-    setLngInput('');
-    setCoordVerification('PROVISIONAL');
-    setEstado('Ativa');
+    setModalSeq((s) => s + 1);
     setModalOpen(true);
   };
 
   const openEdit = (u: Unit) => {
     setEditing(u);
-    setNome(u.nome);
-    setCodigo(u.codigo);
-    setTipoUnidade(u.tipoUnidade);
-    setProvinceId(u.provinceId);
-    setMunicipalityId(u.municipalityId);
-    setCommuneId(u.communeId);
-    setUnidadeSuperiorId(u.unidadeSuperiorId ?? '');
-    setLatInput(u.coordenadas ? String(u.coordenadas.latitude) : '');
-    setLngInput(u.coordenadas ? String(u.coordenadas.longitude) : '');
-    setCoordVerification(u.coordenadas?.verification ?? 'PROVISIONAL');
-    setEstado(u.estado);
+    setModalSeq((s) => s + 1);
     setModalOpen(true);
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    let coordenadas: Unit['coordenadas'] = null;
-    if (latInput.trim() !== '' || lngInput.trim() !== '') {
-      const lat = Number(latInput);
-      const lng = Number(lngInput);
-      if (!isValidAngolaCoordinates(lat, lng)) {
-        onError(
-          'Coordenadas GPS fora dos limites de Angola (Lat: -18.5 a -4.0, Lng: 11.2 a 24.6).'
-        );
-        return;
-      }
-      coordenadas = { latitude: lat, longitude: lng, verification: coordVerification };
-    }
-
-    const parentUnit = unidadeSuperiorId ? unitMap.get(unidadeSuperiorId) ?? null : null;
-    setSubmitting(true);
-    try {
-      const payload = {
-        nome,
-        codigo,
-        provinceId,
-        tipoUnidade,
-        municipalityId,
-        communeId,
-        unidadeSuperiorId: unidadeSuperiorId || null,
-        coordenadas,
-        estado,
-      };
-      if (editing) {
-        await repos.units.update({ ...payload, id: editing.id }, actor, parentUnit);
-      } else {
-        const createdId = await repos.units.create(payload, actor, parentUnit);
-        setSelectedUnitId(createdId);
-      }
-      setModalOpen(false);
-    } catch (err) {
-      onError(err);
-    } finally {
-      setSubmitting(false);
-    }
   };
 
   const handleSeedCatalog = async () => {
@@ -204,7 +144,7 @@ export function CentralTerritoryPage({
     try {
       const res = await repos.catalog.seedOfficialCatalog(actor);
       setCatalogNotice(
-        `Carga Lei n.º 14/24 concluída: +${res.municipalities} municípios e +${res.communes} comunas.`
+        `Carga Lei n.º 14/24 concluída: +${res.provinces} províncias, +${res.municipalities} municípios e +${res.communes} comunas.`
       );
     } catch (err) {
       onError(err);
@@ -218,7 +158,22 @@ export function CentralTerritoryPage({
     setCatalogBusy(true);
     setCatalogNotice(null);
     try {
-      if (catEntity === 'municipality') {
+      if (catEntity === 'province') {
+        await repos.catalog.createProvince(
+          {
+            code: catProvCode,
+            name: catName,
+            capital: catProvCapital,
+            region: catProvRegion,
+            diplomaReferencia: catDiploma,
+            estado: 'Ativo',
+          },
+          actor
+        );
+        setCatalogNotice(`Província "${catName}" registada dinamicamente em /provinces.`);
+        setCatProvCode('');
+        setCatProvCapital('');
+      } else if (catEntity === 'municipality') {
         await repos.catalog.createMunicipality(
           {
             provinceId: catProvinceId,
@@ -255,6 +210,26 @@ export function CentralTerritoryPage({
     }
   };
 
+  const handleToggleProvinceStatus = async (p: Province) => {
+    try {
+      await repos.catalog.updateProvince(
+        {
+          id: p.id,
+          code: p.code,
+          name: p.name,
+          legacyName: p.legacyName,
+          capital: p.capital,
+          region: p.region,
+          diplomaReferencia: p.diplomaReferencia || 'Lei n.º 14/24',
+          estado: p.estado === 'Inativo' ? 'Ativo' : 'Inativo',
+        },
+        actor
+      );
+    } catch (err) {
+      onError(err);
+    }
+  };
+
   const handleToggleMunStatus = async (m: Municipality) => {
     try {
       await repos.catalog.updateMunicipality(
@@ -265,6 +240,24 @@ export function CentralTerritoryPage({
           isProvincialSeat: m.isProvincialSeat,
           diplomaReferencia: m.diplomaReferencia,
           estado: m.estado === 'Ativo' ? 'Inativo' : 'Ativo',
+        },
+        actor
+      );
+    } catch (err) {
+      onError(err);
+    }
+  };
+
+  const handleToggleCommuneStatus = async (c: Commune) => {
+    try {
+      await repos.catalog.updateCommune(
+        {
+          id: c.id,
+          municipalityId: c.municipalityId,
+          provinceId: c.provinceId,
+          name: c.name,
+          diplomaReferencia: c.diplomaReferencia,
+          estado: c.estado === 'Ativo' ? 'Inativo' : 'Ativo',
         },
         actor
       );
@@ -309,8 +302,8 @@ export function CentralTerritoryPage({
             onChange={(e) => setSelectedProvinceFilter(e.target.value as ProvinceId | 'ALL')}
             className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
           >
-            <option value="ALL">Todas as 21 Províncias</option>
-            {PROVINCES.map((p) => (
+            <option value="ALL">Todas as {sourceProvinces.length} Províncias</option>
+            {sourceProvinces.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
@@ -365,10 +358,24 @@ export function CentralTerritoryPage({
         </div>
       </div>
 
+      {catalogNotice && !catalogOpen && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
+          <span>{catalogNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCatalogNotice(null)}
+            className="font-semibold hover:underline"
+          >
+            Dispensar
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-7 min-w-0">
           <AngolaMap
             units={filtered}
+            provinces={sourceProvinces}
             selectedProvinceId={selectedProvinceFilter}
             selectedUnitId={selectedUnit?.id ?? null}
             allowedProvinceIds="ALL"
@@ -388,13 +395,26 @@ export function CentralTerritoryPage({
               </h2>
             </div>
             {selectedUnit && (
-              <button
-                type="button"
-                onClick={() => openEdit(selectedUnit)}
-                className="min-h-[34px] rounded-lg border border-slate-300 px-3 text-xs font-medium text-[#13233D] hover:bg-slate-50 shrink-0"
-              >
-                Editar
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {selectedUnit.tipoUnidade !== 'COMANDO_NACIONAL' && (
+                  <button
+                    type="button"
+                    onClick={() => setReparentTarget(selectedUnit)}
+                    title="Reorganizar subárvore orgânica"
+                    className="min-h-[34px] rounded-lg border border-slate-300 px-2.5 text-xs font-medium text-[#13233D] hover:bg-slate-50 inline-flex items-center gap-1"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Reorganizar</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openEdit(selectedUnit)}
+                  className="min-h-[34px] rounded-lg border border-slate-300 px-3 text-xs font-medium text-[#13233D] hover:bg-slate-50"
+                >
+                  Editar
+                </button>
+              </div>
             )}
           </div>
 
@@ -419,7 +439,8 @@ export function CentralTerritoryPage({
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Província:</span>
                   <span className="font-medium text-[#13233D]">
-                    {PROVINCE_BY_ID.get(selectedUnit.provinceId)?.name ?? selectedUnit.provincia}
+                    {getProvinceById(selectedUnit.provinceId, sourceProvinces)?.name ??
+                      selectedUnit.provincia}
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
@@ -439,6 +460,12 @@ export function CentralTerritoryPage({
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Ramo Técnico:</span>
+                  <span className="font-medium text-[#13233D] truncate">
+                    {selectedUnit.branchType ? BRANCH_TYPE_LABELS[selectedUnit.branchType] : '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
                   <span className="text-slate-500">Unidade Superior:</span>
                   <span className="font-medium text-[#13233D] truncate">
                     {selectedUnit.unidadeSuperiorId
@@ -447,6 +474,20 @@ export function CentralTerritoryPage({
                       : 'Topo da Hierarquia'}
                   </span>
                 </div>
+                {(selectedUnit.jurisdictionCommandId || selectedUnit.delegacaoMunicipalId) && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Delegação Municipal:</span>
+                    <span className="font-medium text-[#13233D] truncate">
+                      {unitMap.get(
+                        selectedUnit.jurisdictionCommandId ??
+                          selectedUnit.delegacaoMunicipalId ??
+                          ''
+                      )?.nome ??
+                        selectedUnit.jurisdictionCommandId ??
+                        selectedUnit.delegacaoMunicipalId}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="rounded-lg border border-slate-100 p-2.5 flex items-center justify-between gap-2 text-xs">
@@ -484,7 +525,8 @@ export function CentralTerritoryPage({
               <div className="min-w-0">
                 <div className="font-semibold text-sm text-[#13233D] break-words">{u.nome}</div>
                 <div className="text-xs text-slate-500">
-                  <span className="font-mono">{u.codigo}</span> · {u.provincia}
+                  <span className="font-mono">{u.codigo}</span> ·{' '}
+                  {getProvinceById(u.provinceId, sourceProvinces)?.name ?? u.provincia}
                 </div>
               </div>
               <button
@@ -531,7 +573,7 @@ export function CentralTerritoryPage({
                   {UNIT_TYPE_LABELS[u.tipoUnidade]}
                 </td>
                 <td className="py-3 px-4 whitespace-nowrap">
-                  {u.provincia}
+                  {getProvinceById(u.provinceId, sourceProvinces)?.name ?? u.provincia}
                   {u.municipalityId && munMap.get(u.municipalityId)
                     ? ` · ${munMap.get(u.municipalityId)}`
                     : ''}
@@ -561,164 +603,45 @@ export function CentralTerritoryPage({
         </table>
       </div>
 
-      {/* Modal Criar / Editar Unidade */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4">
-          <div className="w-full sm:max-w-xl rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="text-base font-bold text-[#13233D] flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
-                {editing ? 'Editar Unidade Policial' : 'Nova Unidade Policial'}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+        <UnitFormModal
+          key={`central-unit-modal-${modalSeq}-${editing?.id ?? 'new'}`}
+          open={modalOpen}
+          editing={editing}
+          actor={actor}
+          units={units}
+          provinces={sourceProvinces}
+          municipalities={municipalities}
+          communes={communes}
+          allowedProvinceIds="ALL"
+          defaultProvinceId={selectedProvinceFilter !== 'ALL' ? selectedProvinceFilter : 'luanda'}
+          restrictToActorScope={false}
+          onClose={() => setModalOpen(false)}
+          onSaved={(savedId, isNew) => {
+            if (isNew) setSelectedUnitId(savedId);
+          }}
+          onError={onError}
+        />
+      )}
 
-            <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Nome</label>
-                  <input
-                    type="text"
-                    required
-                    value={nome}
-                    onChange={(e) => setNome(e.target.value)}
-                    placeholder="Comando Provincial de Benguela"
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Código</label>
-                  <input
-                    type="text"
-                    required
-                    value={codigo}
-                    onChange={(e) => setCodigo(e.target.value)}
-                    placeholder="CP-BG-01"
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Tipologia Orgânica
-                  </label>
-                  <select
-                    value={tipoUnidade}
-                    onChange={(e) => setTipoUnidade(e.target.value as UnitType)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                  >
-                    {UNIT_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {UNIT_TYPE_LABELS[t]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Unidade Superior
-                  </label>
-                  <select
-                    value={unidadeSuperiorId}
-                    onChange={(e) => setUnidadeSuperiorId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                  >
-                    <option value="">Sem superior (Comando Nacional)</option>
-                    {units
-                      .filter(
-                        (u) =>
-                          !editing || (u.id !== editing.id && !u.ancestorIds.includes(editing.id))
-                      )
-                      .map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.nome} ({u.codigo})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-
-              <TerritorySelector
-                provinceId={provinceId}
-                municipalityId={municipalityId}
-                communeId={communeId}
-                municipalities={municipalities}
-                communes={communes}
-                allowedProvinceIds="ALL"
-                onChange={(next) => {
-                  setProvinceId(next.provinceId);
-                  setMunicipalityId(next.municipalityId);
-                  setCommuneId(next.communeId);
-                }}
-              />
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
-                <div className="text-xs font-semibold text-[#13233D]">
-                  Georreferenciação GPS (Opcional — WGS84)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <input
-                    type="number"
-                    step="any"
-                    value={latInput}
-                    onChange={(e) => setLatInput(e.target.value)}
-                    placeholder="Latitude (-8.8383)"
-                    className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    value={lngInput}
-                    onChange={(e) => setLngInput(e.target.value)}
-                    placeholder="Longitude (13.2344)"
-                    className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                  />
-                  <select
-                    value={coordVerification}
-                    onChange={(e) =>
-                      setCoordVerification(e.target.value as CoordinateVerification)
-                    }
-                    className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
-                  >
-                    <option value="PROVISIONAL">Provisório</option>
-                    <option value="VERIFIED">Verificado</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
-                <select
-                  value={estado}
-                  onChange={(e) => setEstado(e.target.value as UnitStatus)}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  {UNIT_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full min-h-[46px] rounded-lg bg-[#13294B] text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
-              >
-                {submitting ? 'A guardar...' : 'Guardar Unidade'}
-              </button>
-            </form>
-          </div>
-        </div>
+      {reparentTarget && (
+        <ReparentUnitModal
+          key={`central-reparent-${reparentTarget.id}`}
+          unit={reparentTarget}
+          units={units}
+          provinces={sourceProvinces}
+          municipalities={municipalities}
+          communes={communes}
+          actor={actor}
+          restrictToScope={false}
+          onClose={() => setReparentTarget(null)}
+          onSuccess={(updatedCount) =>
+            setCatalogNotice(
+              `Reorganização orgânica concluída atomicamente (${updatedCount} unidade(s) actualizada(s)).`
+            )
+          }
+          onError={onError}
+        />
       )}
 
       {/* Modal Catálogo Territorial Lei n.º 14/24 (Exclusivo Comando Central) */}
@@ -732,12 +655,14 @@ export function CentralTerritoryPage({
                   Catálogo Territorial Oficial (ADMIN_NACIONAL)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  21 Províncias fixas · Municípios e Comunas dinâmicos com histórico imutável.
+                  Províncias, Municípios e Comunas dinâmicos em Firestore com descontinuação lógica e
+                  histórico imutável.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setCatalogOpen(false)}
+                aria-label="Fechar"
                 className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
@@ -752,7 +677,8 @@ export function CentralTerritoryPage({
 
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 p-3">
               <div className="text-xs text-slate-700">
-                Activos no Firestore: <strong>{municipalities.length}</strong> municípios e{' '}
+                Catálogo activo: <strong>{sourceProvinces.length}</strong> províncias,{' '}
+                <strong>{municipalities.length}</strong> municípios e{' '}
                 <strong>{communes.length}</strong> comunas.
               </div>
               <button
@@ -770,32 +696,69 @@ export function CentralTerritoryPage({
               className="rounded-xl border border-slate-200 p-3.5 space-y-3"
             >
               <div className="text-xs font-semibold text-[#13233D]">
-                Registar Novo Município / Comuna Oficial
+                Registar Nova Entidade Territorial Oficial
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <select
                   value={catEntity}
-                  onChange={(e) => setCatEntity(e.target.value as 'municipality' | 'commune')}
+                  onChange={(e) =>
+                    setCatEntity(e.target.value as 'province' | 'municipality' | 'commune')
+                  }
                   className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
+                  <option value="province">Província</option>
                   <option value="municipality">Município</option>
                   <option value="commune">Comuna</option>
                 </select>
-                <select
-                  value={catProvinceId}
-                  onChange={(e) => {
-                    setCatProvinceId(e.target.value as ProvinceId);
-                    setCatMunicipalityId('');
-                  }}
-                  className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  {PROVINCES.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                {catEntity !== 'province' ? (
+                  <select
+                    value={catProvinceId}
+                    onChange={(e) => {
+                      setCatProvinceId(e.target.value as ProvinceId);
+                      setCatMunicipalityId('');
+                    }}
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                  >
+                    {sourceProvinces.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={5}
+                    value={catProvCode}
+                    onChange={(e) => setCatProvCode(e.target.value.toUpperCase())}
+                    placeholder="Código (ex.: LDA, MLS)"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm font-mono"
+                  />
+                )}
               </div>
+
+              {catEntity === 'province' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={catProvCapital}
+                    onChange={(e) => setCatProvCapital(e.target.value)}
+                    placeholder="Sede / Capital Provincial"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={catProvRegion}
+                    onChange={(e) => setCatProvRegion(e.target.value)}
+                    placeholder="Região (ex.: Planalto Central)"
+                    className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+              )}
 
               {catEntity === 'commune' && (
                 <select
@@ -819,7 +782,13 @@ export function CentralTerritoryPage({
                   required
                   value={catName}
                   onChange={(e) => setCatName(e.target.value)}
-                  placeholder={catEntity === 'municipality' ? 'Nome do Município' : 'Nome da Comuna'}
+                  placeholder={
+                    catEntity === 'province'
+                      ? 'Nome da Província'
+                      : catEntity === 'municipality'
+                        ? 'Nome do Município'
+                        : 'Nome da Comuna'
+                  }
                   className="min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
                 />
                 <input
@@ -854,9 +823,38 @@ export function CentralTerritoryPage({
 
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-[#13233D]">
-                Municípios em {PROVINCE_BY_ID.get(catProvinceId)?.name} ({catalogProvinceMuns.length})
+                Províncias Dinâmicas ({sourceProvinces.length})
               </div>
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+              <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {sourceProvinces.map((p) => (
+                  <div key={p.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-mono text-slate-500 mr-1.5">[{p.code}]</span>
+                      <span className="font-medium text-[#13233D]">{p.name}</span>{' '}
+                      <span className="text-slate-500">({p.capital})</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleProvinceStatus(p)}
+                      className={`px-2 py-0.5 rounded font-medium ${
+                        p.estado !== 'Inativo'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {p.estado ?? 'Ativo'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-[#13233D]">
+                Municípios em {getProvinceById(catProvinceId, sourceProvinces)?.name} (
+                {catalogProvinceMuns.length})
+              </div>
+              <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
                 {catalogProvinceMuns.length === 0 ? (
                   <div className="p-3 text-xs text-slate-500">Sem municípios nesta província.</div>
                 ) : (
@@ -882,6 +880,38 @@ export function CentralTerritoryPage({
                 )}
               </div>
             </div>
+
+            {catalogProvinceCommunes.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#13233D]">
+                  Comunas em {getProvinceById(catProvinceId, sourceProvinces)?.name} (
+                  {catalogProvinceCommunes.length})
+                </div>
+                <div className="max-h-32 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                  {catalogProvinceCommunes.map((c) => (
+                    <div key={c.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-medium text-[#13233D]">{c.name}</span>{' '}
+                        <span className="text-slate-500">
+                          ({munMap.get(c.municipalityId) ?? c.municipalityId})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleCommuneStatus(c)}
+                        className={`px-2 py-0.5 rounded font-medium ${
+                          c.estado === 'Ativo'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {c.estado}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-[#13233D]">

@@ -1,7 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+const swReloadMock = vi.fn(async () => undefined);
+const swUpdateMock = vi.fn(async () => undefined);
+let capturedRegisterCallbacks: {
+  onRegisteredSW?: (swUrl: string, reg?: ServiceWorkerRegistration) => void;
+  onNeedRefresh?: () => void;
+} = {};
+
+vi.mock('virtual:pwa-register', () => ({
+  registerSW: vi.fn((opts?: {
+    onRegisteredSW?: (swUrl: string, reg?: ServiceWorkerRegistration) => void;
+    onNeedRefresh?: () => void;
+  }) => {
+    capturedRegisterCallbacks = opts ?? {};
+    return swReloadMock;
+  }),
+}));
 import {
+  OFFICIAL_COMMUNES_COUNT,
   OFFICIAL_COMMUNES_SEED,
+  OFFICIAL_MUNICIPALITIES_COUNT,
   OFFICIAL_MUNICIPALITIES_SEED,
+  OFFICIAL_PROVINCES_COUNT,
+  OFFICIAL_PROVINCES_SEED,
   PROVINCES,
   TERRITORIAL_SEED_ORIGIN,
   TERRITORIAL_SEED_VERSION,
@@ -44,6 +67,9 @@ import {
 } from '../services/auth/sentinelPin';
 import {
   evaluateSafeSwapDecision,
+  initLiveUpdater,
+  notifySafeUpdateWindow,
+  setLiveUpdateSafetyProvider,
   shouldTriggerChunkRecovery,
 } from '../services/pwa/liveUpdater';
 import {
@@ -96,6 +122,13 @@ import {
   resolveTerritorialScope,
   validateUserScopeAssignment,
 } from '../utils/permissions';
+import {
+  assertValidUnitTopology,
+  buildExtendedAncestorIdsForUnit,
+  getAllowedParentTypesForUnitType,
+  planSubtreeReparent,
+  resolveAndValidateUnitTopology,
+} from '../utils/unitTopology';
 import {
   isValidAngolaCoordinates,
   resolveUnitMapPositions,
@@ -218,14 +251,28 @@ describe('SINCRA — Geografia Oficial Lei n.º 14/24 (21 Províncias)', () => {
     expect(normalizeProvinceId('MLS')).toBe('moxico_leste');
     expect(provinceIdToLegacyName('cubango')).toBe('Cubango');
 
-    expect(OFFICIAL_MUNICIPALITIES_SEED.length).toBeGreaterThanOrEqual(21);
-    expect(OFFICIAL_COMMUNES_SEED.length).toBeGreaterThan(20);
+    expect(OFFICIAL_PROVINCES_SEED).toHaveLength(OFFICIAL_PROVINCES_COUNT);
+    expect(OFFICIAL_MUNICIPALITIES_SEED).toHaveLength(OFFICIAL_MUNICIPALITIES_COUNT);
+    expect(OFFICIAL_COMMUNES_SEED).toHaveLength(OFFICIAL_COMMUNES_COUNT);
+    expect(OFFICIAL_PROVINCES_COUNT).toBe(21);
+    expect(OFFICIAL_MUNICIPALITIES_COUNT).toBe(326);
+    expect(OFFICIAL_COMMUNES_COUNT).toBe(378);
+
+    const caala = OFFICIAL_MUNICIPALITIES_SEED.find((m) => m.id === 'huambo__caala');
+    expect(caala).toBeDefined();
+    expect(caala?.provinceId).toBe('huambo');
+    expect(caala?.name).toBe('Caála');
+
+    // Confirma cobertura municipal nas novas províncias da Lei n.º 14/24
+    for (const newProv of ['icolo_e_bengo', 'moxico_leste', 'cubango', 'cuando']) {
+      expect(OFFICIAL_MUNICIPALITIES_SEED.some((m) => m.provinceId === newProv)).toBe(true);
+    }
 
     const audit = assertValidOfficialCatalogSeed();
     expect(audit.valid).toBe(true);
-    expect(audit.stats.provinces).toBe(21);
-    expect(audit.stats.municipalities).toBe(OFFICIAL_MUNICIPALITIES_SEED.length);
-    expect(audit.stats.communes).toBe(OFFICIAL_COMMUNES_SEED.length);
+    expect(audit.stats.provinces).toBe(OFFICIAL_PROVINCES_COUNT);
+    expect(audit.stats.municipalities).toBe(OFFICIAL_MUNICIPALITIES_COUNT);
+    expect(audit.stats.communes).toBe(OFFICIAL_COMMUNES_COUNT);
 
     for (const mun of OFFICIAL_MUNICIPALITIES_SEED) {
       expect(mun.origem).toBe(TERRITORIAL_SEED_ORIGIN);
@@ -1751,6 +1798,856 @@ describe('SINCRA — Actualização Silenciosa PWA (Janelas Seguras & Anti-Loop)
     ).toBe(false);
   });
 });
+
+describe('SINCRA — Auditoria Pós-Implementação (SW, Offline, Multi-Aba, Alojamentos e Pipeline)', () => {
+  const createMockStorage = (initial: Record<string, string> = {}): Storage => {
+    const data = new Map<string, string>(Object.entries(initial));
+    return {
+      get length() {
+        return data.size;
+      },
+      clear: () => data.clear(),
+      getItem: (k: string) => data.get(k) ?? null,
+      key: (i: number) => Array.from(data.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        data.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        data.set(k, v);
+      },
+    };
+  };
+
+  it('Cenários Offline e Persistência: bloqueia swap com movimentos pendentes, sem rede, na reconexão e após reinício sem perda de fila', async () => {
+    const persistentStorage = createMockStorage();
+    const uid = 'uid-aud-offline';
+
+    // 1. Movimento registado offline entra na fila persistente por UID
+    enqueueContingencyEntry(
+      {
+        id: 'mov-aud-1',
+        uid,
+        unidadeOrigem: 'unit-luanda',
+        timestamp: '2026-12-10T16:00:00.000Z',
+        payload: {
+          kind: 'MOVEMENT',
+          tipo: 'Atribuição',
+          bemId: 'bem-aud-1',
+          bemNumeroSerie: 'SN-AUD-01',
+          unidadeDestinoId: 'unit-luanda',
+          responsavelRecebedorId: 'pers-1',
+          docReferencia: 'GUIA-AUD-1',
+          observacoes: 'Registo offline antes de update',
+          estadoBemResultante: 'Atribuído',
+        },
+        status: 'PRESERVED_UNSYNCED',
+        motivoRejeicao: null,
+      },
+      persistentStorage
+    );
+
+    // 2. Actualização sem ligação à Internet -> WAIT_OFFLINE
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: false,
+        hasPendingWrites: hasPendingContingencyForUid(uid, persistentStorage),
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: true,
+      })
+    ).toBe('WAIT_OFFLINE');
+
+    // 3. Regresso à rede durante gravação pendente -> continua WAIT_PENDING_WRITES
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: hasPendingContingencyForUid(uid, persistentStorage),
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: true,
+      })
+    ).toBe('WAIT_PENDING_WRITES');
+
+    // 4. Fecho e reabertura da PWA + reinício do navegador: dados persistem e resumo pré-login sinaliza pendência
+    const reloadedQueue = readContingencyQueue(uid, persistentStorage);
+    expect(reloadedQueue).toHaveLength(1);
+    expect(reloadedQueue[0].id).toBe('mov-aud-1');
+    expect(inspectTerminalContingencySummary(persistentStorage).hasPending).toBe(true);
+
+    // 5. Isolamento em modo offline também não elimina fila pendente nem limpa IndexedDB
+    const isolation = await executeSessionIsolationPipeline(
+      {
+        isOnline: false,
+        waitForPendingWrites: async () => undefined,
+        signOutAuth: async () => undefined,
+        terminateFirestore: async () => undefined,
+        clearFirestorePersistence: async () => {
+          throw new Error('Proibido limpar persistência com fila offline');
+        },
+        deleteFirebaseApp: async () => undefined,
+        clearResidualBrowserCaches: () => undefined,
+      },
+      {
+        flushPendingOnline: true,
+        hasPendingWrites: true,
+      }
+    );
+    expect(isolation.clearedLocalPersistence).toBe(false);
+    expect(isolation.abortedReason).toBe('OFFLINE_PENDING_WRITES');
+    expect(readContingencyQueue(uid, persistentStorage)).toHaveLength(1);
+
+    // 6. Mudança de versão com formulário aberto / edição ou diálogo modal aberto -> DEFER_ACTIVE_WORK
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: false,
+        isUserEditing: true,
+        hasOpenDialog: false,
+        withinBootGrace: true,
+      })
+    ).toBe('DEFER_ACTIVE_WORK');
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: false,
+        isUserEditing: false,
+        hasOpenDialog: true,
+        withinBootGrace: true,
+      })
+    ).toBe('DEFER_ACTIVE_WORK');
+
+    // 7. Só após conclusão da escrita (fila limpa) e em janela segura -> APPLY_NOW
+    removeSyncedContingencyEntry(uid, 'mov-aud-1', persistentStorage);
+    expect(hasPendingContingencyForUid(uid, persistentStorage)).toBe(false);
+    expect(
+      evaluateSafeSwapDecision({
+        isOnline: true,
+        hasPendingWrites: false,
+        isIdleSurface: true,
+        isUserEditing: false,
+        hasOpenDialog: false,
+        withinBootGrace: false,
+      })
+    ).toBe('APPLY_NOW');
+  });
+
+  it('Cenário Duas Abas Simultâneas: coordenação de sessão isola contas, enquanto liveUpdater não coordena SKIP_WAITING entre abas', () => {
+    const sharedStorage = createMockStorage();
+
+    // Aba A tem sessão activa do utilizador 1
+    markTabSessionActive('uid-tab-a', {
+      storage: sharedStorage,
+      now: () => 1000,
+      tabId: 'tab-A',
+    });
+
+    // Aba B tenta autenticar outro utilizador enquanto Aba A está viva
+    const switchBlocked = canSwitchAccountInBrowser('uid-tab-b', {
+      storage: sharedStorage,
+      now: () => 2000,
+      tabId: 'tab-B',
+    });
+    expect(switchBlocked.allowed).toBe(false);
+
+    // Aba A inicia isolamento; Aba B continua bloqueada até conclusão
+    markIsolationStarted('uid-tab-a', {
+      storage: sharedStorage,
+      now: () => 2500,
+      tabId: 'tab-A',
+    });
+    expect(
+      canSwitchAccountInBrowser('uid-tab-b', {
+        storage: sharedStorage,
+        now: () => 3000,
+        tabId: 'tab-B',
+      }).allowed
+    ).toBe(false);
+
+    // Aba A falha flush e aborta limpeza; Aba B fica bloqueada por cache pendente
+    markIsolationCompleted(false, 'uid-tab-a', 'SYNC_FAILED_OR_TIMEOUT', {
+      storage: sharedStorage,
+      now: () => 3500,
+      tabId: 'tab-A',
+    });
+    expect(
+      canSwitchAccountInBrowser('uid-tab-b', {
+        storage: sharedStorage,
+        now: () => 4000,
+        tabId: 'tab-B',
+      }).allowed
+    ).toBe(false);
+
+    // Verifica que liveUpdater.ts ainda não consulta estado de edição de outras abas antes de SKIP_WAITING
+    const liveUpdaterSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/pwa/liveUpdater.ts'),
+      'utf8'
+    );
+    expect(liveUpdaterSrc).not.toContain('BroadcastChannel');
+  });
+
+  it('Auditoria de Alojamentos e Pipeline: valida dist/sw.js (se gerado) e regista comportamento de firebase.json, render.yaml e workflow', () => {
+    const firebaseJson = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8')
+    ) as {
+      hosting?: { headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }> };
+    };
+    const renderYaml = fs.readFileSync(path.resolve(process.cwd(), 'render.yaml'), 'utf8');
+    const workflowYml = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/firebase-deploy.yml'),
+      'utf8'
+    );
+
+    // render.yaml define no-cache para ficheiros críticos e immutable para /assets/*
+    expect(renderYaml).toContain('path: /version.json');
+    expect(renderYaml).toContain('Cache-Control');
+    expect(renderYaml).toContain('public, max-age=31536000, immutable');
+
+    // firebase.json tem /assets/** immutable, mas a regra actual '/@(index.html|...)' NÃO inclui '/' explicitamente
+    const sources = (firebaseJson.hosting?.headers ?? []).map((h) => h.source);
+    expect(sources.some((s) => s.includes('version.json'))).toBe(true);
+    expect(sources).not.toContain('/');
+
+    // Workflow actual ignora silenciosamente se RENDER_DEPLOY_HOOK_URL faltar e não faz polling do estado do deploy no Render
+    expect(workflowYml).toContain('RENDER_DEPLOY_HOOK_URL');
+    expect(workflowYml).toContain('passo ignorado');
+
+    // Se dist/sw.js existir, confirma cleanupOutdatedCaches, clientsClaim e exclusão de /version.json
+    const swPath = path.resolve(process.cwd(), 'dist/sw.js');
+    if (fs.existsSync(swPath)) {
+      const swContent = fs.readFileSync(swPath, 'utf8');
+      expect(swContent).toContain('SKIP_WAITING');
+      expect(swContent).toContain('clientsClaim');
+      expect(swContent).toContain('cleanupOutdatedCaches');
+      expect(swContent).toContain('version');
+    }
+  });
+
+  it('Execução DOM real do liveUpdater: bloqueia em edição/diálogo, reage a visibilitychange/online e aplica cooldown de ChunkLoadError', async () => {
+    swReloadMock.mockClear();
+    swUpdateMock.mockClear();
+
+    const listeners: Record<string, Array<(e?: unknown) => void>> = {};
+    const docListeners: Record<string, Array<(e?: unknown) => void>> = {};
+    let activeTag = 'INPUT';
+    let modalOpen = false;
+    let visState: 'visible' | 'hidden' = 'visible';
+    let online = true;
+    const sessStore = createMockStorage();
+    const localStore = createMockStorage();
+
+    const origWin = globalThis.window;
+    const origDoc = globalThis.document;
+    const origNav = globalThis.navigator;
+    const origFetch = globalThis.fetch;
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { get onLine() { return online; } },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        get visibilityState() { return visState; },
+        get activeElement() { return { tagName: activeTag, isContentEditable: false }; },
+        querySelector: (sel: string) => (modalOpen && sel.includes('dialog') ? {} : null),
+        addEventListener: (ev: string, fn: (e?: unknown) => void) => {
+          docListeners[ev] = [...(docListeners[ev] ?? []), fn];
+        },
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: localStore,
+        sessionStorage: sessStore,
+        location: { reload: vi.fn() },
+        addEventListener: (ev: string, fn: (e?: unknown) => void) => {
+          listeners[ev] = [...(listeners[ev] ?? []), fn];
+        },
+        setInterval: () => 1,
+      },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'fetch', {
+      value: vi.fn(async () => ({ ok: true, json: async () => ({ version: 'test-v1' }) })),
+      configurable: true,
+    });
+
+    try {
+      setLiveUpdateSafetyProvider({
+        hasPendingWrites: () => false,
+        isIdleSurface: () => true,
+      });
+
+      initLiveUpdater();
+      capturedRegisterCallbacks.onRegisteredSW?.('/sw.js', {
+        update: swUpdateMock,
+      } as unknown as ServiceWorkerRegistration);
+
+      // 1. SW entra em waiting (onNeedRefresh) enquanto foco está num INPUT -> NÃO recarrega!
+      capturedRegisterCallbacks.onNeedRefresh?.();
+      expect(swReloadMock).not.toHaveBeenCalled();
+
+      // 2. Sai do INPUT mas abre diálogo modal -> continua bloqueado!
+      activeTag = 'BODY';
+      modalOpen = true;
+      notifySafeUpdateWindow();
+      expect(swReloadMock).not.toHaveBeenCalled();
+
+      // 3. Simula ChunkLoadError offline -> NÃO recarrega
+      modalOpen = false;
+      online = false;
+      listeners.error?.forEach((fn) =>
+        fn({ message: 'Failed to fetch dynamically imported module: /assets/x.js' })
+      );
+      expect(swReloadMock).not.toHaveBeenCalled();
+
+      // 4. Online novamente: dispara evento 'online' -> verifica SW e aplica janela segura
+      online = true;
+      listeners.online?.forEach((fn) => fn());
+      await new Promise((r) => setTimeout(r, 15));
+      expect(swUpdateMock).toHaveBeenCalled();
+      expect(swReloadMock).toHaveBeenCalledTimes(1);
+
+      // 5. Simula retorno de segundo plano (visibilitychange -> visible)
+      visState = 'hidden';
+      docListeners.visibilitychange?.forEach((fn) => fn());
+      visState = 'visible';
+      docListeners.visibilitychange?.forEach((fn) => fn());
+      await new Promise((r) => setTimeout(r, 15));
+      expect(swUpdateMock).toHaveBeenCalled();
+
+      // 6. Cooldown anti-loop de ChunkLoadError bloqueia segundo reload em < 30s
+      swReloadMock.mockClear();
+      listeners.error?.forEach((fn) =>
+        fn({ message: 'Failed to fetch dynamically imported module: /assets/y.js' })
+      );
+      expect(swReloadMock).toHaveBeenCalledTimes(1);
+      listeners.error?.forEach((fn) =>
+        fn({ message: 'Failed to fetch dynamically imported module: /assets/y.js' })
+      );
+      expect(swReloadMock).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: origWin, configurable: true });
+      Object.defineProperty(globalThis, 'document', { value: origDoc, configurable: true });
+      Object.defineProperty(globalThis, 'navigator', { value: origNav, configurable: true });
+      Object.defineProperty(globalThis, 'fetch', { value: origFetch, configurable: true });
+    }
+  });
+});
+
+describe('SINCRA — Topologia Orgânica, Dupla Ancoragem (Dec. Exec. 487/18) e Reorganização de Subárvore', () => {
+  const cmdNac: Unit = {
+    id: 'u-cmd-nac',
+    nome: 'Comando Geral Nacional',
+    codigo: 'CGN-01',
+    provincia: 'Luanda',
+    provinceId: 'luanda',
+    tipoUnidade: 'COMANDO_NACIONAL',
+    branchType: 'DELEGACAO_MININT',
+    municipalityId: 'luanda__ingombota',
+    communeId: null,
+    unidadeSuperiorId: null,
+    ancestorIds: [],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const cmdProvHuambo: Unit = {
+    id: 'u-cmd-prov-huambo',
+    nome: 'Comando Provincial do Huambo',
+    codigo: 'CPH-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'COMANDO_PROVINCIAL',
+    branchType: 'DELEGACAO_MININT',
+    municipalityId: 'huambo__huambo',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-nac',
+    ancestorIds: ['u-cmd-nac'],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const cmdMunCaala: Unit = {
+    id: 'u-cmd-mun-caala',
+    nome: 'Comando Municipal da Caála',
+    codigo: 'CMC-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'COMANDO_MUNICIPAL',
+    branchType: 'DELEGACAO_MININT',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-prov-huambo',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo'],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const cmdMunBailundo: Unit = {
+    id: 'u-cmd-mun-bailundo',
+    nome: 'Comando Municipal do Bailundo',
+    codigo: 'CMB-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'COMANDO_MUNICIPAL',
+    branchType: 'DELEGACAO_MININT',
+    municipalityId: 'huambo__bailundo',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-prov-huambo',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo'],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const esqCaala: Unit = {
+    id: 'u-esq-caala-1',
+    nome: '1ª Esquadra da Caála',
+    codigo: 'ESC-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'ESQUADRA',
+    branchType: 'PNA',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-mun-caala',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo', 'u-cmd-mun-caala'],
+    jurisdictionCommandId: 'u-cmd-mun-caala',
+    delegacaoMunicipalId: 'u-cmd-mun-caala',
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const dirSpcbHuambo: Unit = {
+    id: 'u-dir-spcb-huambo',
+    nome: 'Direcção Provincial de Protecção Civil e Bombeiros do Huambo',
+    codigo: 'DP-SPCB-HBO',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'DIRECCAO_PROVINCIAL',
+    branchType: 'SPCB',
+    municipalityId: 'huambo__huambo',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-prov-huambo',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo'],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const dirSicHuambo: Unit = {
+    id: 'u-dir-sic-huambo',
+    nome: 'Direcção Provincial do SIC Huambo',
+    codigo: 'DP-SIC-HBO',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'DIRECCAO_PROVINCIAL',
+    branchType: 'SIC',
+    municipalityId: 'huambo__huambo',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-prov-huambo',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo'],
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const spcbCaala: Unit = {
+    id: 'u-spcb-caala',
+    nome: 'Quartel Municipal SPCB Caála',
+    codigo: 'SPCB-CAA-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'PROTECCAO_CIVIL',
+    branchType: 'SPCB',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'u-dir-spcb-huambo',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo', 'u-dir-spcb-huambo'],
+    jurisdictionCommandId: 'u-cmd-mun-caala',
+    delegacaoMunicipalId: 'u-cmd-mun-caala',
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const segPrivCaala: Unit = {
+    id: 'u-segpriv-caala',
+    nome: 'Núcleo de Segurança Privada Caála',
+    codigo: 'SPRV-CAA-01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'UNIDADE_EXECUTIVA',
+    branchType: 'SEGURANCA_PRIVADA',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'u-cmd-mun-caala',
+    ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo', 'u-cmd-mun-caala'],
+    jurisdictionCommandId: 'u-cmd-mun-caala',
+    delegacaoMunicipalId: 'u-cmd-mun-caala',
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  it('impõe matriz orgânica estrita, herança territorial e excepção de Posto Policial sem Esquadra activa', () => {
+    expect(getAllowedParentTypesForUnitType('COMANDO_NACIONAL')).toEqual([]);
+    expect(getAllowedParentTypesForUnitType('COMANDO_PROVINCIAL')).toEqual(['COMANDO_NACIONAL']);
+    expect(getAllowedParentTypesForUnitType('COMANDO_MUNICIPAL')).toEqual(['COMANDO_PROVINCIAL']);
+    expect(getAllowedParentTypesForUnitType('ESQUADRA')).toEqual(['COMANDO_MUNICIPAL']);
+    expect(getAllowedParentTypesForUnitType('POSTO_POLICIAL')).toEqual([
+      'ESQUADRA',
+      'COMANDO_MUNICIPAL',
+    ]);
+    expect(getAllowedParentTypesForUnitType('PROTECCAO_CIVIL')).toEqual([
+      'DIRECCAO_PROVINCIAL',
+      'COMANDO_MUNICIPAL',
+    ]);
+
+    const allUnits: Unit[] = [cmdNac, cmdProvHuambo, cmdMunCaala, cmdMunBailundo, esqCaala];
+
+    // Esquadra herda obrigatoriamente provinceId e municipalityId do Comando Municipal superior
+    const esqCheck = resolveAndValidateUnitTopology(
+      {
+        nome: '2ª Esquadra da Caála',
+        codigo: 'ESC-02',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'ESQUADRA',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdMunCaala,
+        existingUnits: allUnits,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(esqCheck.valid).toBe(true);
+    expect(esqCheck.resolved.provinceId).toBe('huambo');
+    expect(esqCheck.resolved.municipalityId).toBe('huambo__caala');
+    expect(esqCheck.resolved.jurisdictionCommandId).toBe(cmdMunCaala.id);
+    expect(esqCheck.resolved.ancestorIds).toEqual(['u-cmd-nac', 'u-cmd-prov-huambo', 'u-cmd-mun-caala']);
+
+    // Posto Policial directo sob Comando Municipal é REJEITADO na Caála porque já existe 1ª Esquadra activa
+    const postoCaalaFail = resolveAndValidateUnitTopology(
+      {
+        nome: 'Posto Policial Catata',
+        codigo: 'PP-CAA-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'POSTO_POLICIAL',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdMunCaala,
+        existingUnits: allUnits,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(postoCaalaFail.valid).toBe(false);
+
+    // Posto Policial sob a 1ª Esquadra da Caála é VÁLIDO
+    const postoUnderEsq = resolveAndValidateUnitTopology(
+      {
+        nome: 'Posto Policial Catata',
+        codigo: 'PP-CAA-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'POSTO_POLICIAL',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: esqCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: esqCaala,
+        existingUnits: allUnits,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(postoUnderEsq.valid).toBe(true);
+    expect(postoUnderEsq.resolved.usedPostoWithoutEsquadraException).toBe(false);
+    expect(postoUnderEsq.resolved.jurisdictionCommandId).toBe(cmdMunCaala.id);
+
+    // Posto Policial directo sob Comando Municipal do Bailundo (0 Esquadras activas) é PERMITIDO por excepção
+    const postoBailundoOk = resolveAndValidateUnitTopology(
+      {
+        nome: 'Posto Policial Lunge',
+        codigo: 'PP-BAI-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'POSTO_POLICIAL',
+        municipalityId: 'huambo__bailundo',
+        communeId: null,
+        unidadeSuperiorId: cmdMunBailundo.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdMunBailundo,
+        existingUnits: allUnits,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(postoBailundoOk.valid).toBe(true);
+    expect(postoBailundoOk.resolved.usedPostoWithoutEsquadraException).toBe(true);
+    expect(postoBailundoOk.resolved.municipalityId).toBe('huambo__bailundo');
+  });
+
+  it('valida Dupla Ancoragem (SPCB e Segurança Privada), impede privilégios via branchType e propaga Lockdown municipal', () => {
+    // Rejeita PROTECCAO_CIVIL sem Comando Municipal de jurisdição
+    const missingJur = resolveAndValidateUnitTopology(
+      {
+        nome: 'SPCB Caála',
+        codigo: 'SPCB-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: dirSpcbHuambo.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: dirSpcbHuambo,
+        jurisdictionCommandUnit: null,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(missingJur.valid).toBe(false);
+
+    // Rejeita incompatibilidade de ramo entre Direcção Provincial (SIC) e unidade (SPCB)
+    const wrongBranch = resolveAndValidateUnitTopology(
+      {
+        nome: 'SPCB Caála',
+        codigo: 'SPCB-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: dirSicHuambo.id,
+        jurisdictionCommandId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: dirSicHuambo,
+        jurisdictionCommandUnit: cmdMunCaala,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(wrongBranch.valid).toBe(false);
+
+    // Aceita SPCB ligado tecnicamente à Direcção SPCB Huambo + jurisdição Comando Municipal da Caála
+    const validSpcb = assertValidUnitTopology(
+      {
+        nome: 'Quartel SPCB Caála',
+        codigo: 'SPCB-CAA-2',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'PROTECCAO_CIVIL',
+        branchType: 'SPCB',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: dirSpcbHuambo.id,
+        jurisdictionCommandId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: dirSpcbHuambo,
+        jurisdictionCommandUnit: cmdMunCaala,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(validSpcb.jurisdictionCommandId).toBe(cmdMunCaala.id);
+    expect(validSpcb.delegacaoMunicipalId).toBe(cmdMunCaala.id);
+    expect(validSpcb.branchType).toBe('SPCB');
+
+    // buildExtendedAncestorIdsForUnit inclui âncora de jurisdição municipal para visibilidade territorial
+    expect(buildExtendedAncestorIdsForUnit(spcbCaala)).toEqual([
+      'u-cmd-nac',
+      'u-cmd-prov-huambo',
+      'u-dir-spcb-huambo',
+      'u-spcb-caala',
+      'u-cmd-mun-caala',
+    ]);
+
+    // Gestor da Direcção Provincial SPCB (scope UNIT + SUBTREE) vê o seu ramo subordinado mas NÃO vê Esquadra PNA nem Segurança Privada
+    const dirSpcbManager = makeActor({
+      role: 'ADMIN_MUNICIPAL',
+      scopeType: 'UNIT',
+      scopeMode: 'SUBTREE',
+      unidadeId: dirSpcbHuambo.id,
+      scopeUnitId: dirSpcbHuambo.id,
+      provinceIds: ['huambo'],
+    });
+    expect(isUnitWithinScope(spcbCaala, dirSpcbManager)).toBe(true);
+    expect(isUnitWithinScope(esqCaala, dirSpcbManager)).toBe(false);
+    expect(isUnitWithinScope(segPrivCaala, dirSpcbManager)).toBe(false);
+
+    // Comando Municipal da Caála vê Esquadra PNA, SPCB Caála e Segurança Privada Caála via jurisdição territorial
+    const adminMunCaala = makeActor({
+      role: 'ADMIN_MUNICIPAL',
+      scopeType: 'UNIT',
+      scopeMode: 'SUBTREE',
+      unidadeId: cmdMunCaala.id,
+      scopeUnitId: cmdMunCaala.id,
+      provinceIds: ['huambo'],
+    });
+    expect(isUnitWithinScope(esqCaala, adminMunCaala)).toBe(true);
+    expect(isUnitWithinScope(spcbCaala, adminMunCaala)).toBe(true);
+    expect(isUnitWithinScope(segPrivCaala, adminMunCaala)).toBe(true);
+
+    // Lockdown no Comando Municipal da Caála propaga-se automaticamente ao Quartel SPCB Caála
+    const munLockPolicy = makePolicy({
+      id: `unit_${cmdMunCaala.id}`,
+      targetType: 'UNIT',
+      targetId: cmdMunCaala.id,
+      targetName: cmdMunCaala.nome,
+      provinceId: 'huambo',
+      level: 1,
+      lockdown: true,
+      lockdownReason: 'Cerco operacional na jurisdição da Caála',
+    });
+    const spcbSectorEval = resolveEffectiveSectorPolicy([munLockPolicy], spcbCaala);
+    expect(spcbSectorEval.isLockdown).toBe(true);
+    expect(spcbSectorEval.jurisdictionPolicy?.id).toBe(`unit_${cmdMunCaala.id}`);
+
+    const spcbOp = makeActor({
+      role: 'OPERADOR',
+      scopeType: 'UNIT',
+      scopeMode: 'EXACT',
+      unidadeId: spcbCaala.id,
+      scopeUnitId: spcbCaala.id,
+      provinceIds: ['huambo'],
+    });
+    expect(
+      canRegisterMovement(spcbOp, 'Entrada', true, spcbCaala, spcbCaala, [munLockPolicy]).allowed
+    ).toBe(false);
+  });
+
+  it('reorganiza subárvore em cascata (planSubtreeReparent) e impede ciclos hierárquicos', () => {
+    const postoCaala: Unit = {
+      id: 'u-posto-caala-1',
+      nome: 'Posto Policial 1 Caála',
+      codigo: 'PPC-01',
+      provincia: 'Huambo',
+      provinceId: 'huambo',
+      tipoUnidade: 'POSTO_POLICIAL',
+      branchType: 'PNA',
+      municipalityId: 'huambo__caala',
+      communeId: null,
+      unidadeSuperiorId: esqCaala.id,
+      ancestorIds: ['u-cmd-nac', 'u-cmd-prov-huambo', 'u-cmd-mun-caala', esqCaala.id],
+      jurisdictionCommandId: cmdMunCaala.id,
+      delegacaoMunicipalId: cmdMunCaala.id,
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const allUnits: Unit[] = [
+      cmdNac,
+      cmdProvHuambo,
+      cmdMunCaala,
+      cmdMunBailundo,
+      esqCaala,
+      postoCaala,
+    ];
+
+    // Ciclo hierárquico (subordinar Comando Municipal à sua própria Esquadra descendente) -> Erro
+    expect(() =>
+      planSubtreeReparent({
+        unitId: cmdMunCaala.id,
+        newParentId: esqCaala.id,
+        allUnits,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      })
+    ).toThrow();
+
+    // Mover Esquadra + Posto Policial descendente da Caála para o Comando Municipal do Bailundo -> Cascata atómica
+    const plan = planSubtreeReparent({
+      unitId: esqCaala.id,
+      newParentId: cmdMunBailundo.id,
+      allUnits,
+      provinces: OFFICIAL_PROVINCES_SEED,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+    });
+
+    expect(plan.affectedUnits).toHaveLength(2);
+    expect(plan.touchedMunicipalityIds.sort()).toEqual(['huambo__bailundo', 'huambo__caala']);
+
+    const movedEsq = plan.affectedUnits.find((a) => a.id === esqCaala.id)?.next;
+    const movedPosto = plan.affectedUnits.find((a) => a.id === postoCaala.id)?.next;
+
+    expect(movedEsq?.unidadeSuperiorId).toBe(cmdMunBailundo.id);
+    expect(movedEsq?.municipalityId).toBe('huambo__bailundo');
+    expect(movedEsq?.jurisdictionCommandId).toBe(cmdMunBailundo.id);
+    expect(movedEsq?.ancestorIds).toEqual(['u-cmd-nac', 'u-cmd-prov-huambo', cmdMunBailundo.id]);
+
+    expect(movedPosto?.municipalityId).toBe('huambo__bailundo');
+    expect(movedPosto?.jurisdictionCommandId).toBe(cmdMunBailundo.id);
+    expect(movedPosto?.ancestorIds).toEqual([
+      'u-cmd-nac',
+      'u-cmd-prov-huambo',
+      cmdMunBailundo.id,
+      esqCaala.id,
+    ]);
+  });
+});
+
+
 
 
 

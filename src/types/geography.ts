@@ -1,6 +1,6 @@
 import type { SyncMetadata } from './domain';
 
-export const PROVINCE_IDS = [
+export const OFFICIAL_PROVINCE_IDS = [
   'cabinda',
   'zaire',
   'uige',
@@ -24,9 +24,11 @@ export const PROVINCE_IDS = [
   'cuando',
 ] as const;
 
-export type ProvinceId = (typeof PROVINCE_IDS)[number];
+export const PROVINCE_IDS = OFFICIAL_PROVINCE_IDS;
+export type OfficialProvinceId = (typeof OFFICIAL_PROVINCE_IDS)[number];
+export type ProvinceId = string;
 
-export const PROVINCE_CODES = [
+export const OFFICIAL_PROVINCE_CODES = [
   'CAB',
   'ZAI',
   'UIG',
@@ -50,7 +52,11 @@ export const PROVINCE_CODES = [
   'CND',
 ] as const;
 
-export type ProvinceCode = (typeof PROVINCE_CODES)[number];
+export const PROVINCE_CODES = OFFICIAL_PROVINCE_CODES;
+export type OfficialProvinceCode = (typeof OFFICIAL_PROVINCE_CODES)[number];
+export type ProvinceCode = string;
+
+export type CatalogItemStatus = 'Ativo' | 'Inativo';
 
 export interface Province {
   id: ProvinceId;
@@ -59,9 +65,32 @@ export interface Province {
   legacyName: string;
   capital: string;
   region: string;
+  diplomaReferencia?: string;
+  origem?: string;
+  versao?: string;
+  dataImportacao?: string;
+  estado?: CatalogItemStatus;
+  createdAt?: string;
+  updatedAt?: string;
+  syncMeta?: SyncMetadata;
 }
 
-export type CatalogItemStatus = 'Ativo' | 'Inativo';
+export interface CreateProvinceInput {
+  id?: string;
+  code: string;
+  name: string;
+  legacyName?: string;
+  capital: string;
+  region: string;
+  diplomaReferencia: string;
+  origem?: string;
+  versao?: string;
+  estado: CatalogItemStatus;
+}
+
+export interface UpdateProvinceInput extends CreateProvinceInput {
+  id: string;
+}
 
 export interface Municipality {
   id: string;
@@ -123,6 +152,8 @@ export interface UpdateCommuneInput extends CreateCommuneInput {
 
 export type TerritorialCatalogAction =
   | 'CATALOG_SEED'
+  | 'PROVINCE_CREATE'
+  | 'PROVINCE_UPDATE'
   | 'MUNICIPALITY_CREATE'
   | 'MUNICIPALITY_UPDATE'
   | 'COMMUNE_CREATE'
@@ -131,7 +162,7 @@ export type TerritorialCatalogAction =
 export interface TerritorialCatalogLog {
   id: string;
   acao: TerritorialCatalogAction;
-  entidade: 'municipalities' | 'communes';
+  entidade: 'provinces' | 'municipalities' | 'communes';
   entidadeId: string;
   provinceId: ProvinceId;
   actorUid: string;

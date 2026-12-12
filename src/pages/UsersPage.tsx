@@ -1,13 +1,14 @@
 import { Plus, Shield, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
-import { PROVINCES } from '../data/angolaGeography';
+import { OFFICIAL_PROVINCES_SEED } from '../data/angolaGeography';
 import { getRepositories } from '../services/repositories';
 import {
   ROLE_LABELS,
   USER_STATUSES,
   type ActorContext,
   type AppUser,
+  type Province,
   type ProvinceId,
   type RoleCode,
   type ScopeMode,
@@ -31,6 +32,7 @@ interface UsersPageProps {
   actor: ActorContext;
   users: AppUser[];
   units: Unit[];
+  provinces?: Province[];
   capabilities?: SectorCapabilities;
   isOnline: boolean;
   onError: (err: unknown) => void;
@@ -40,11 +42,16 @@ export function UsersPage({
   actor,
   users,
   units,
+  provinces,
   capabilities,
   isOnline,
   onError,
 }: UsersPageProps) {
   const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
   const isAdmin = canManageUsers(actor.role);
   const assignableRoles = useMemo(() => {
     const base = getAssignableRolesForCreator(actor);
@@ -80,9 +87,9 @@ export function UsersPage({
   const [estado, setEstado] = useState<UserStatus>('Ativo');
 
   const availableProvinceList = useMemo(() => {
-    if (allowedProvinces === 'ALL') return PROVINCES;
-    return PROVINCES.filter((p) => allowedProvinces.includes(p.id));
-  }, [allowedProvinces]);
+    if (allowedProvinces === 'ALL') return sourceProvinces;
+    return sourceProvinces.filter((p) => allowedProvinces.includes(p.id));
+  }, [allowedProvinces, sourceProvinces]);
 
   if (!isAdmin) {
     return (

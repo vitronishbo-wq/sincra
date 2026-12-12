@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ANGOLA_PROJECTED_PROVINCES, ANGOLA_VIEWBOX } from '../data/angolaVectorMapData';
-import { UNIT_TYPE_LABELS, type ProvinceId, type Unit } from '../types';
+import { UNIT_TYPE_LABELS, type Province, type ProvinceId, type Unit } from '../types';
 import {
   getProvinceBounds,
   resolveUnitMapPositions,
@@ -9,6 +9,7 @@ import {
 
 interface AngolaMapProps {
   units: Unit[];
+  provinces?: readonly Province[];
   selectedProvinceId: ProvinceId | 'ALL';
   selectedUnitId: string | null;
   allowedProvinceIds: ProvinceId[] | 'ALL';
@@ -29,6 +30,7 @@ function sourceBadgeLabel(source: MapPositionSource): string {
 
 export function AngolaMap({
   units,
+  provinces,
   selectedProvinceId,
   selectedUnitId,
   allowedProvinceIds,
@@ -36,6 +38,11 @@ export function AngolaMap({
   onSelectUnit,
 }: AngolaMapProps) {
   const [hoveredUnitId, setHoveredUnitId] = useState<string | null>(null);
+
+  const provinceMap = useMemo(
+    () => new Map((provinces ?? []).map((p) => [p.id, p])),
+    [provinces]
+  );
 
   const isProvinceAllowed = (pid: ProvinceId) =>
     allowedProvinceIds === 'ALL' || allowedProvinceIds.includes(pid);
@@ -85,12 +92,13 @@ export function AngolaMap({
       <div className="px-3 sm:px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
         <div className="min-w-0">
           <div className="text-xs sm:text-sm font-semibold text-[#13233D] truncate">
-            Mapa Territorial de Angola (21 Províncias)
+            Mapa Territorial de Angola ({provinces && provinces.length > 0 ? provinces.length : ANGOLA_PROJECTED_PROVINCES.length} Províncias)
           </div>
           <div className="text-[11px] text-slate-500 truncate">
             {selectedProvinceId === 'ALL'
               ? 'Vista Nacional · Seleccione uma província ou unidade'
               : `Foco Provincial: ${
+                  provinceMap.get(selectedProvinceId)?.name ??
                   ANGOLA_PROJECTED_PROVINCES.find((p) => p.provinceId === selectedProvinceId)?.name ??
                   selectedProvinceId
                 }`}
@@ -150,7 +158,7 @@ export function AngolaMap({
                   opacity={allowed ? 1 : 0.55}
                 >
                   <title>
-                    {prov.name} ({prov.code}) — {count} unidade(s)
+                    {provinceMap.get(prov.provinceId)?.name ?? prov.name} ({provinceMap.get(prov.provinceId)?.code ?? prov.code}) — {count} unidade(s)
                   </title>
                 </path>
 
@@ -164,7 +172,7 @@ export function AngolaMap({
                     fill={allowed ? '#13294B' : '#94A3B8'}
                     pointerEvents="none"
                   >
-                    {prov.code}
+                    {provinceMap.get(prov.provinceId)?.code ?? prov.code}
                   </text>
                 )}
               </g>

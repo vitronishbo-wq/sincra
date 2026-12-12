@@ -17,6 +17,22 @@
       ]
     },
     {
+      "collectionGroup": "units",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "jurisdictionCommandId", "order": "ASCENDING" },
+        { "fieldPath": "nome", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "units",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "provinceId", "order": "ASCENDING" },
+        { "fieldPath": "tipoUnidade", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "users",
       "queryScope": "COLLECTION",
       "fields": [
@@ -157,6 +173,38 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "unidadeAncestorIds", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "incident_routings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "provinceId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "incident_routings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "sourceUnitId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "incident_routings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "primaryDiligenceUnitId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "incident_routings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "technicalKnowledgeUnitId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     }

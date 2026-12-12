@@ -45,6 +45,7 @@ interface CentralAdminShellProps {
   activeRoute: CentralNavRoute;
   onNavigate: (route: CentralNavRoute) => void;
   actor: ActorContext;
+  provincesCount?: number;
   networkSyncState: NetworkSyncState;
   pendingWritesCount: number;
   lockdownCount: number;
@@ -59,6 +60,7 @@ export function CentralAdminShell({
   activeRoute,
   onNavigate,
   actor,
+  provincesCount,
   networkSyncState,
   pendingWritesCount,
   lockdownCount,
@@ -100,7 +102,7 @@ export function CentralAdminShell({
             </span>
           </div>
           <div className="text-[11px] text-slate-400 truncate">
-            Administração Central · 21 Províncias
+            Administração Central · {provincesCount && provincesCount > 0 ? provincesCount : 21} Províncias
           </div>
         </div>
 

@@ -9,7 +9,7 @@ import {
 import { useMemo, useState } from 'react';
 import { AngolaMap } from '../../components/AngolaMap';
 import { SyncBadge } from '../../components/SyncBadge';
-import { PROVINCE_BY_ID } from '../../data/angolaGeography';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../../data/angolaGeography';
 import { getRepositories } from '../../services/repositories';
 import {
   INCIDENT_CATEGORY_LABELS,
@@ -17,6 +17,7 @@ import {
   type ActorContext,
   type Asset,
   type AuditLog,
+  type Province,
   type ProvinceId,
   type SecurityIncident,
   type SecurityPolicy,
@@ -28,6 +29,7 @@ import type { CentralNavRoute } from '../../components/CentralAdminShell';
 interface CentralCommandPageProps {
   actor: ActorContext;
   units: Unit[];
+  provinces?: Province[];
   assets: Asset[];
   securityPolicies: SecurityPolicy[];
   incidents: SecurityIncident[];
@@ -39,6 +41,7 @@ interface CentralCommandPageProps {
 export function CentralCommandPage({
   actor,
   units,
+  provinces,
   assets,
   securityPolicies,
   incidents,
@@ -47,6 +50,10 @@ export function CentralCommandPage({
   onError,
 }: CentralCommandPageProps) {
   const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
   const [selectedProvinceId, setSelectedProvinceId] = useState<ProvinceId | 'ALL'>('ALL');
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
@@ -67,7 +74,8 @@ export function CentralCommandPage({
 
   const focusedProvince: ProvinceId =
     selectedProvinceId !== 'ALL' ? selectedProvinceId : 'luanda';
-  const focusedProvName = PROVINCE_BY_ID.get(focusedProvince)?.name ?? focusedProvince;
+  const focusedProvName =
+    getProvinceById(focusedProvince, sourceProvinces)?.name ?? focusedProvince;
 
   const provinceUnits = useMemo(
     () => units.filter((u) => u.provinceId === focusedProvince),
@@ -183,11 +191,12 @@ export function CentralCommandPage({
         </div>
       </div>
 
-      {/* Mapa Nacional 21 Províncias + Painel Situacional do Sector */}
+      {/* Mapa Nacional + Painel Situacional do Sector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-7 min-w-0">
           <AngolaMap
             units={units}
+            provinces={sourceProvinces}
             selectedProvinceId={selectedProvinceId}
             selectedUnitId={selectedUnitId}
             allowedProvinceIds="ALL"

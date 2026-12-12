@@ -1,15 +1,18 @@
 import { useMemo } from 'react';
-import { PROVINCES } from '../data/angolaGeography';
-import type { Commune, Municipality, ProvinceId } from '../types';
+import { OFFICIAL_PROVINCES_SEED } from '../data/angolaGeography';
+import type { Commune, Municipality, Province, ProvinceId } from '../types';
 
 interface TerritorySelectorProps {
   provinceId: ProvinceId;
   municipalityId: string | null;
   communeId: string | null;
+  provinces?: Province[];
   municipalities: Municipality[];
   communes: Commune[];
   allowedProvinceIds: ProvinceId[] | 'ALL';
   disabled?: boolean;
+  lockProvince?: boolean;
+  lockMunicipality?: boolean;
   onChange: (next: {
     provinceId: ProvinceId;
     municipalityId: string | null;
@@ -21,32 +24,46 @@ export function TerritorySelector({
   provinceId,
   municipalityId,
   communeId,
+  provinces,
   municipalities,
   communes,
   allowedProvinceIds,
   disabled = false,
+  lockProvince = false,
+  lockMunicipality = false,
   onChange,
 }: TerritorySelectorProps) {
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
+
   const availableProvinces = useMemo(() => {
-    if (allowedProvinceIds === 'ALL') return PROVINCES;
-    return PROVINCES.filter((p) => allowedProvinceIds.includes(p.id));
-  }, [allowedProvinceIds]);
+    const activeOnly = sourceProvinces.filter(
+      (p) => p.estado !== 'Inativo' || p.id === provinceId
+    );
+    const scoped =
+      allowedProvinceIds === 'ALL'
+        ? activeOnly
+        : activeOnly.filter((p) => allowedProvinceIds.includes(p.id));
+    return [...scoped].sort((a, b) => a.name.localeCompare(b.name, 'pt'));
+  }, [allowedProvinceIds, provinceId, sourceProvinces]);
 
   const activeMunicipalities = useMemo(() => {
     return municipalities
-      .filter((m) => m.provinceId === provinceId && m.estado === 'Ativo')
+      .filter((m) => m.provinceId === provinceId && (m.estado === 'Ativo' || m.id === municipalityId))
       .sort((a, b) => {
         if (a.isProvincialSeat !== b.isProvincialSeat) return a.isProvincialSeat ? -1 : 1;
         return a.name.localeCompare(b.name, 'pt');
       });
-  }, [municipalities, provinceId]);
+  }, [municipalities, municipalityId, provinceId]);
 
   const activeCommunes = useMemo(() => {
     if (!municipalityId) return [];
     return communes
-      .filter((c) => c.municipalityId === municipalityId && c.estado === 'Ativo')
+      .filter((c) => c.municipalityId === municipalityId && (c.estado === 'Ativo' || c.id === communeId))
       .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
-  }, [communes, municipalityId]);
+  }, [communeId, communes, municipalityId]);
 
   return (
     <div className="space-y-2.5">
@@ -57,7 +74,7 @@ export function TerritorySelector({
           </label>
           <select
             value={provinceId}
-            disabled={disabled}
+            disabled={disabled || lockProvince}
             onChange={(e) => {
               const nextProv = e.target.value as ProvinceId;
               onChange({
@@ -82,7 +99,7 @@ export function TerritorySelector({
           </label>
           <select
             value={municipalityId ?? ''}
-            disabled={disabled || activeMunicipalities.length === 0}
+            disabled={disabled || lockMunicipality || activeMunicipalities.length === 0}
             onChange={(e) => {
               const nextMun = e.target.value || null;
               onChange({

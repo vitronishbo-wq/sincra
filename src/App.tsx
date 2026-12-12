@@ -224,6 +224,7 @@ function OperationalWorkspace({
               <UnitsPage
                 actor={actor}
                 units={data.units}
+                provinces={data.provinces}
                 municipalities={data.municipalities}
                 communes={data.communes}
                 capabilities={data.sectorCapabilities}
@@ -235,6 +236,7 @@ function OperationalWorkspace({
                 actor={actor}
                 users={data.users}
                 units={data.units}
+                provinces={data.provinces}
                 capabilities={data.sectorCapabilities}
                 isOnline={data.isOnline}
                 onError={data.reportError}
@@ -303,6 +305,7 @@ function CentralWorkspace({
       activeRoute={activeRoute}
       onNavigate={setActiveRoute}
       actor={actor}
+      provincesCount={data.provinces.length}
       networkSyncState={data.networkSyncState}
       pendingWritesCount={data.pendingWritesCount}
       lockdownCount={lockdownCount}
@@ -326,6 +329,7 @@ function CentralWorkspace({
             <CentralCommandPage
               actor={actor}
               units={data.units}
+              provinces={data.provinces}
               assets={data.assets}
               securityPolicies={data.securityPolicies}
               incidents={data.incidents}
@@ -338,6 +342,7 @@ function CentralWorkspace({
             <CentralTerritoryPage
               actor={actor}
               units={data.units}
+              provinces={data.provinces}
               municipalities={data.municipalities}
               communes={data.communes}
               catalogLogs={data.catalogLogs}
@@ -348,6 +353,7 @@ function CentralWorkspace({
             <SecurityPoliciesPage
               actor={actor}
               units={data.units}
+              provinces={data.provinces}
               securityPolicies={data.securityPolicies}
               onError={data.reportError}
             />
@@ -356,8 +362,10 @@ function CentralWorkspace({
             <CentralIncidentsPage
               actor={actor}
               units={data.units}
+              provinces={data.provinces}
               assets={data.assets}
               incidents={data.incidents}
+              incidentRoutings={data.incidentRoutings}
               securityPolicies={data.securityPolicies}
               onError={data.reportError}
             />
@@ -367,6 +375,7 @@ function CentralWorkspace({
               actor={actor}
               users={data.users}
               units={data.units}
+              provinces={data.provinces}
               isOnline={data.isOnline}
               onError={data.reportError}
             />

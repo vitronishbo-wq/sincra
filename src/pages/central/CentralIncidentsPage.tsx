@@ -1,9 +1,10 @@
 import { AlertTriangle, Lock, Plus, ShieldAlert, Unlock, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../../components/SyncBadge';
-import { PROVINCE_BY_ID } from '../../data/angolaGeography';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../../data/angolaGeography';
 import { getRepositories } from '../../services/repositories';
 import {
+  BRANCH_TYPE_LABELS,
   INCIDENT_CATEGORIES,
   INCIDENT_CATEGORY_LABELS,
   INCIDENT_SEVERITIES,
@@ -12,18 +13,23 @@ import {
   type ActorContext,
   type Asset,
   type IncidentCategory,
+  type IncidentRouting,
   type IncidentSeverity,
   type IncidentStatus,
+  type Province,
   type SecurityIncident,
   type SecurityPolicy,
   type Unit,
 } from '../../types';
+import { inferDefaultBranchType } from '../../utils/unitTopology';
 
 interface CentralIncidentsPageProps {
   actor: ActorContext;
   units: Unit[];
+  provinces?: Province[];
   assets: Asset[];
   incidents: SecurityIncident[];
+  incidentRoutings?: IncidentRouting[];
   securityPolicies: SecurityPolicy[];
   onError: (err: unknown) => void;
 }
@@ -31,13 +37,23 @@ interface CentralIncidentsPageProps {
 export function CentralIncidentsPage({
   actor,
   units,
+  provinces,
   assets,
   incidents,
+  incidentRoutings = [],
   securityPolicies,
   onError,
 }: CentralIncidentsPageProps) {
   const repos = getRepositories();
+  const sourceProvinces = useMemo(
+    () => (provinces && provinces.length > 0 ? provinces : OFFICIAL_PROVINCES_SEED),
+    [provinces]
+  );
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const routingMap = useMemo(
+    () => new Map(incidentRoutings.map((r) => [r.incidentId, r])),
+    [incidentRoutings]
+  );
   const lockedPolicies = useMemo(
     () => securityPolicies.filter((p) => p.lockdown),
     [securityPolicies]
@@ -62,6 +78,31 @@ export function CentralIncidentsPage({
   const [nextEstado, setNextEstado] = useState<IncidentStatus>('EM_CONTENCAO');
   const [nextSeveridade, setNextSeveridade] = useState<IncidentSeverity>('ALTA');
   const [resolucaoNotas, setResolucaoNotas] = useState('');
+
+  const createRoutingPreview = useMemo(() => {
+    if (categoria !== 'EXTRAVIO' && categoria !== 'ROUBO') return null;
+    const selectedUnit = unitMap.get(unidadeId);
+    if (!selectedUnit) return null;
+    const primaryId =
+      selectedUnit.delegacaoMunicipalId ??
+      selectedUnit.jurisdictionCommandId ??
+      (selectedUnit.tipoUnidade === 'COMANDO_MUNICIPAL'
+        ? selectedUnit.id
+        : selectedUnit.tipoUnidade === 'ESQUADRA' && selectedUnit.unidadeSuperiorId
+          ? selectedUnit.unidadeSuperiorId
+          : selectedUnit.id);
+    const primaryUnit = unitMap.get(primaryId) ?? selectedUnit;
+    const branchType = inferDefaultBranchType(selectedUnit.tipoUnidade, selectedUnit.branchType);
+    const technicalUnit =
+      units.find(
+        (u) =>
+          u.provinceId === selectedUnit.provinceId &&
+          u.tipoUnidade === 'DIRECCAO_PROVINCIAL' &&
+          u.estado === 'Ativa' &&
+          u.branchType === branchType
+      ) ?? null;
+    return { primaryUnit, technicalUnit, branchType };
+  }, [categoria, unitMap, unidadeId, units]);
 
   const filtered = useMemo(
     () => incidents.filter((i) => statusFilter === 'ALL' || i.estado === statusFilter),
@@ -271,7 +312,14 @@ export function CentralIncidentsPage({
         ) : (
           filtered.map((inc) => {
             const unit = unitMap.get(inc.unidadeId);
-            const provName = PROVINCE_BY_ID.get(inc.provinceId)?.name ?? inc.provinceId;
+            const provName = getProvinceById(inc.provinceId, sourceProvinces)?.name ?? inc.provinceId;
+            const routing = routingMap.get(inc.id);
+            const primaryDilId = inc.primaryDiligenceUnitId ?? routing?.primaryDiligenceUnitId ?? null;
+            const techUnitId =
+              inc.technicalKnowledgeUnitId ?? routing?.technicalKnowledgeUnitId ?? null;
+            const techStatus =
+              inc.technicalKnowledgeStatus ?? routing?.technicalKnowledgeStatus;
+
             return (
               <div
                 key={inc.id}
@@ -298,6 +346,16 @@ export function CentralIncidentsPage({
                         LOCKDOWN
                       </span>
                     )}
+                    {techStatus === 'ENCAMINHADO' && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-semibold">
+                        ENCAMINHADO
+                      </span>
+                    )}
+                    {techStatus === 'PENDENTE_DIRECCAO' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                        PENDENTE DIRECÇÃO
+                      </span>
+                    )}
                   </div>
                   <div className="text-sm font-bold text-[#13233D]">{inc.titulo}</div>
                   <div className="text-xs text-slate-600">{inc.descricao}</div>
@@ -305,6 +363,22 @@ export function CentralIncidentsPage({
                     {unit?.nome ?? inc.unidadeId} ({provName}) ·{' '}
                     {INCIDENT_CATEGORY_LABELS[inc.categoria]} · Reportado por {inc.reportedByNome}
                   </div>
+                  {(primaryDilId || techStatus === 'PENDENTE_DIRECCAO' || techStatus === 'ENCAMINHADO') && (
+                    <div className="text-[11px] text-sky-900 bg-sky-50/70 border border-sky-100 rounded px-2 py-1 mt-1 space-y-0.5">
+                      {primaryDilId && (
+                        <div>
+                          <strong>1.ª Diligência:</strong>{' '}
+                          {unitMap.get(primaryDilId)?.nome ?? primaryDilId}
+                        </div>
+                      )}
+                      <div>
+                        <strong>Conhecimento Técnico (Só-leitura):</strong>{' '}
+                        {techUnitId
+                          ? unitMap.get(techUnitId)?.nome ?? techUnitId
+                          : 'Pendente — Direcção Provincial da especialidade não registada'}
+                      </div>
+                    </div>
+                  )}
                   {inc.resolucaoNotas && (
                     <div className="text-xs text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded mt-1">
                       Nota Central: {inc.resolucaoNotas}
@@ -405,6 +479,21 @@ export function CentralIncidentsPage({
                   ))}
                 </select>
               </div>
+
+              {createRoutingPreview && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-sky-950 space-y-1">
+                  <div className="font-semibold">Encaminhamento Orgânico Automático</div>
+                  <div>
+                    <strong>1.ª Diligência:</strong> {createRoutingPreview.primaryUnit.nome}
+                  </div>
+                  <div>
+                    <strong>Conhecimento Técnico ({BRANCH_TYPE_LABELS[createRoutingPreview.branchType]}):</strong>{' '}
+                    {createRoutingPreview.technicalUnit
+                      ? createRoutingPreview.technicalUnit.nome
+                      : 'Pendente — Direcção Provincial da especialidade não registada'}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
