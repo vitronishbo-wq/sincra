@@ -6,6 +6,7 @@ import {
   resolveUnitMapPositions,
   type MapPositionSource,
 } from '../utils/provinceGeometry';
+import { formatUnitOptionLabel } from '../utils/unitCode';
 
 interface AngolaMapProps {
   units: Unit[];
@@ -221,7 +222,7 @@ export function AngolaMap({
                   strokeDasharray={source === 'PROVINCE_ESTIMATE' ? `${2 * markerScale}` : undefined}
                 >
                   <title>
-                    {unit.nome} · {UNIT_TYPE_LABELS[unit.tipoUnidade]} ({sourceBadgeLabel(source)})
+                    {formatUnitOptionLabel(unit)} · {UNIT_TYPE_LABELS[unit.tipoUnidade]} ({sourceBadgeLabel(source)})
                   </title>
                 </circle>
               </g>
@@ -231,7 +232,9 @@ export function AngolaMap({
 
         {hoveredMarker && (
           <div className="pointer-events-none absolute left-3 bottom-3 max-w-[260px] rounded-lg border border-slate-200 bg-white/95 px-2.5 py-1.5 shadow-sm text-xs">
-            <div className="font-semibold text-[#13233D] truncate">{hoveredMarker.unit.nome}</div>
+            <div className="font-semibold text-[#13233D] truncate">
+              {formatUnitOptionLabel(hoveredMarker.unit)}
+            </div>
             <div className="text-[11px] text-slate-600 truncate">
               {UNIT_TYPE_LABELS[hoveredMarker.unit.tipoUnidade]} · {hoveredMarker.unit.provincia}
             </div>

@@ -10,10 +10,25 @@ import {
 } from '../services/firebase/tabCoordination';
 import { hasPendingContingencyForUid } from '../services/offline/contingencyQueue';
 import { clearSentinelLockState } from '../services/auth/sentinelPin';
-import { getRepositories } from '../services/repositories';
+import {
+  clearCentralSessionSigningKeys,
+  clearSessionAlias,
+  getOrCreateLocalDeviceIdentity,
+  getOrRotateSessionAlias,
+  readLocalDeviceDescriptorSync,
+} from '../services/security/localDeviceIdentity';
+import { getRepositories, isDevSandboxRepositoriesActive, subscribeDevSandboxRepositoryChanges } from '../services/repositories';
 import { fetchUnitSnapshot } from '../services/repositories/firestore/mappers';
-import type { ActorContext, AppUser, BootstrapAdminInput, ProvinceId } from '../types';
-import { resolveTerritorialScope } from '../utils/permissions';
+import type {
+  ActivateAccountWithTokenInput,
+  ActivationCodePreview,
+  ActorContext,
+  AppUser,
+  BootstrapAdminInput,
+  ProvinceId,
+  RoleCode,
+} from '../types';
+import { isProfileActiveForRules, resolveTerritorialScope } from '../utils/permissions';
 
 export type AuthPhase =
   | 'loading'
@@ -45,12 +60,17 @@ export interface AuthState {
   centralTransitioning: boolean;
 }
 
-function buildActorFromProfile(profile: AppUser, unitProvinceFallback?: ProvinceId): ActorContext {
+function buildActorFromProfile(
+  profile: AppUser,
+  unitProvinceFallback?: ProvinceId,
+  sessionAlias?: string
+): ActorContext {
   const resolvedScope = resolveTerritorialScope(profile, unitProvinceFallback);
   return {
     uid: profile.uid,
     nome: profile.nome,
     email: profile.email,
+    sessionAlias: sessionAlias ?? getOrRotateSessionAlias(profile.uid),
     role: resolvedScope.role,
     rawRole: resolvedScope.rawRole,
     isLegacyCompat: resolvedScope.isLegacyCompat,
@@ -63,8 +83,10 @@ function buildActorFromProfile(profile: AppUser, unitProvinceFallback?: Province
 }
 
 export function useSincraAuth() {
+  const [, setSandboxEpoch] = useState(0);
+  const sandboxActive = import.meta.env.DEV ? isDevSandboxRepositoriesActive() : false;
   const repos = getRepositories();
-  const configured = isFirebaseConfigured();
+  const configured = isFirebaseConfigured() || sandboxActive;
 
   const [state, setState] = useState<AuthState>({
     phase: configured ? 'loading' : 'unconfigured',
@@ -79,19 +101,38 @@ export function useSincraAuth() {
   });
 
   const phaseRef = useRef<AuthPhase>(state.phase);
+  const authUidRef = useRef<string | null>(state.authUid);
+  const bootstrapInitializedRef = useRef<boolean | null>(state.bootstrapInitialized);
   const isIsolatingRef = useRef(false);
+  const inFlightResolveRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    return subscribeDevSandboxRepositoryChanges(() => {
+      setSandboxEpoch((n) => n + 1);
+    });
+  }, []);
 
   const commitState = useCallback((updater: AuthState | ((prev: AuthState) => AuthState)) => {
     setState((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
       phaseRef.current = next.phase;
+      authUidRef.current = next.authUid;
+      bootstrapInitializedRef.current = next.bootstrapInitialized;
       return next;
     });
   }, []);
 
   const resolveUserSession = useCallback(
-    async (authUser: { uid: string; email: string | null; emailVerified: boolean } | null) => {
-      if (!configured) {
+    async (
+      authUser: { uid: string; email: string | null; emailVerified: boolean } | null,
+      options?: { force?: boolean }
+    ) => {
+      const isSandbox = import.meta.env.DEV && isDevSandboxRepositoriesActive();
+      const effectiveConfigured = isFirebaseConfigured() || isSandbox;
+      const activeRepos = getRepositories();
+
+      if (!effectiveConfigured) {
         commitState({
           phase: 'unconfigured',
           authStage: 'idle',
@@ -109,6 +150,27 @@ export function useSincraAuth() {
       if (isIsolatingRef.current) {
         return;
       }
+
+      const resolveKey = authUser
+        ? `${authUser.uid}:${authUser.emailVerified ? '1' : '0'}:${isSandbox ? 'sbx' : 'prod'}`
+        : 'null';
+
+      if (
+        !options?.force &&
+        authUser &&
+        authUser.emailVerified &&
+        !isSandbox &&
+        authUidRef.current === authUser.uid &&
+        (phaseRef.current === 'authenticated' || phaseRef.current === 'central_authenticated')
+      ) {
+        return;
+      }
+
+      if (!options?.force && inFlightResolveRef.current?.key === resolveKey) {
+        return inFlightResolveRef.current.promise;
+      }
+
+      const run = (async () => {
 
       if (!authUser) {
         if (
@@ -154,8 +216,8 @@ export function useSincraAuth() {
 
       try {
         const [profile, bootstrap] = await Promise.all([
-          repos.users.getByUid(authUser.uid),
-          repos.bootstrap.getBootstrapStatus(),
+          activeRepos.users.getByUid(authUser.uid),
+          activeRepos.bootstrap.getBootstrapStatus(),
         ]);
 
         if (!profile) {
@@ -188,29 +250,33 @@ export function useSincraAuth() {
           return;
         }
 
-        const switchCheck = canSwitchAccountInBrowser(authUser.uid);
-        if (!switchCheck.allowed) {
-          isIsolatingRef.current = true;
-          try {
-            await repos.auth.signOut();
-          } finally {
-            isIsolatingRef.current = false;
+        if (!(import.meta.env.DEV && isSandbox)) {
+          const switchCheck = canSwitchAccountInBrowser(authUser.uid);
+          if (!switchCheck.allowed) {
+            isIsolatingRef.current = true;
+            try {
+              await repos.auth.signOut();
+            } finally {
+              isIsolatingRef.current = false;
+            }
+            commitState({
+              phase: 'unauthenticated',
+              authStage: 'idle',
+              authUid: null,
+              authEmail: null,
+              profile: null,
+              actor: null,
+              bootstrapInitialized: bootstrap.initialized,
+              error:
+                switchCheck.reason ??
+                'Troca de conta bloqueada até concluir isolamento anterior.',
+              centralTransitioning: false,
+            });
+            return;
           }
-          commitState({
-            phase: 'unauthenticated',
-            authStage: 'idle',
-            authUid: null,
-            authEmail: null,
-            profile: null,
-            actor: null,
-            bootstrapInitialized: bootstrap.initialized,
-            error: switchCheck.reason ?? 'Troca de conta bloqueada até concluir isolamento anterior.',
-            centralTransitioning: false,
-          });
-          return;
         }
 
-        if (profile.estado === 'Bloqueado' || profile.status === 'Bloqueado') {
+        if (!isProfileActiveForRules(profile)) {
           const hasPending = hasPendingContingencyForUid(authUser.uid);
           isIsolatingRef.current = true;
           try {
@@ -253,11 +319,93 @@ export function useSincraAuth() {
           }
         }
 
-        const actor = buildActorFromProfile(profile, unitProvinceFallback);
-        markTabSessionActive(authUser.uid);
+        const sessionAlias = getOrRotateSessionAlias(authUser.uid, false);
+        const actor = buildActorFromProfile(profile, unitProvinceFallback, sessionAlias);
+
+        // Registo / verificação de dispositivo confiável (se online) — nunca apaga contingencyQueue se revogado
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          try {
+            const devDesc = await getOrCreateLocalDeviceIdentity();
+            const devRecord = await activeRepos.zeroTrust.registerOrHeartbeatDevice(
+              {
+                deviceId: devDesc.deviceId,
+                uid: authUser.uid,
+                label: devDesc.label,
+                publicKeyFingerprint: devDesc.publicKeyFingerprint,
+                publicKeyJwk: devDesc.publicKeyJwk,
+              },
+              actor
+            );
+            if (devRecord.status === 'REVOKED') {
+              const hasPending = hasPendingContingencyForUid(authUser.uid);
+              isIsolatingRef.current = true;
+              try {
+                await activeRepos.auth.isolateAndResetSession({
+                  flushPendingOnline: false,
+                  hasPendingWrites: hasPending,
+                  allowPurgeWithoutFlush: false,
+                });
+              } finally {
+                isIsolatingRef.current = false;
+              }
+              commitState({
+                phase: 'blocked',
+                authStage: 'idle',
+                authUid: null,
+                authEmail: null,
+                profile: null,
+                actor: null,
+                bootstrapInitialized: bootstrap.initialized,
+                error: hasPending
+                  ? `Dispositivo revogado remotamente (${devRecord.revokedReason ?? 'bloqueio administrativo'}). Registos offline preservados na fila de contingência.`
+                  : `Dispositivo revogado remotamente (${devRecord.revokedReason ?? 'bloqueio administrativo'}).`,
+                centralTransitioning: false,
+              });
+              return;
+            }
+          } catch (deviceErr) {
+            const msg = deviceErr instanceof Error ? deviceErr.message : String(deviceErr);
+            if (msg.includes('Limite de dispositivos confiáveis')) {
+              const hasPending = hasPendingContingencyForUid(authUser.uid);
+              isIsolatingRef.current = true;
+              try {
+                await activeRepos.auth.signOut();
+              } finally {
+                isIsolatingRef.current = false;
+              }
+              commitState({
+                phase: 'blocked',
+                authStage: 'idle',
+                authUid: null,
+                authEmail: null,
+                profile: null,
+                actor: null,
+                bootstrapInitialized: bootstrap.initialized,
+                error: hasPending
+                  ? `${msg} Registos offline locais preservados.`
+                  : msg,
+                centralTransitioning: false,
+              });
+              return;
+            }
+          }
+        }
+
+        let nextPhase: AuthPhase =
+          phaseRef.current === 'central_authenticated' ? 'central_authenticated' : 'authenticated';
+
+        if (import.meta.env.DEV && isSandbox) {
+          const { getDevSandboxSessionSnapshot } = await import('../dev/devSandboxRepository');
+          const snap = getDevSandboxSessionSnapshot();
+          if (snap) {
+            nextPhase = snap.panel === 'central' ? 'central_authenticated' : 'authenticated';
+          }
+        } else {
+          markTabSessionActive(authUser.uid);
+        }
 
         commitState({
-          phase: phaseRef.current === 'central_authenticated' ? 'central_authenticated' : 'authenticated',
+          phase: nextPhase,
           authStage: 'idle',
           authUid: authUser.uid,
           authEmail: authUser.email,
@@ -276,53 +424,155 @@ export function useSincraAuth() {
           centralTransitioning: false,
         }));
       }
+      })();
+
+      inFlightResolveRef.current = { key: resolveKey, promise: run };
+      try {
+        await run;
+      } finally {
+        if (inFlightResolveRef.current?.promise === run) {
+          inFlightResolveRef.current = null;
+        }
+      }
     },
-    [commitState, configured, repos]
+    [commitState, repos]
   );
 
   useEffect(() => {
-    if (!configured) return;
+    if (!configured) {
+      commitState((prev) =>
+        prev.phase === 'unconfigured'
+          ? prev
+          : {
+              phase: 'unconfigured',
+              authStage: 'idle',
+              authUid: null,
+              authEmail: null,
+              profile: null,
+              actor: null,
+              bootstrapInitialized: null,
+              error: null,
+              centralTransitioning: false,
+            }
+      );
+      return;
+    }
     const unsubscribe = repos.auth.onAuthStateChange((authUser) => {
       void resolveUserSession(authUser);
     });
-    const unsubTabs = subscribeTabSessionEvents((evt) => {
-      if (
-        evt.type === 'ISOLATION_STARTED' ||
-        evt.type === 'SIGN_OUT' ||
-        (evt.type === 'ISOLATION_COMPLETED' && evt.cleared)
-      ) {
-        if (
-          phaseRef.current === 'authenticated' ||
-          phaseRef.current === 'central_authenticated'
-        ) {
-          commitState((prev) => ({
-            ...prev,
-            phase: 'unauthenticated',
-            authStage: 'idle',
-            authUid: null,
-            authEmail: null,
-            profile: null,
-            actor: null,
-            error: 'Sessão encerrada noutra aba do navegador.',
-            centralTransitioning: false,
-          }));
-        }
-      }
-    });
+    const unsubTabs = sandboxActive
+      ? () => {}
+      : subscribeTabSessionEvents((evt) => {
+          if (
+            evt.type === 'ISOLATION_STARTED' ||
+            evt.type === 'SIGN_OUT' ||
+            (evt.type === 'ISOLATION_COMPLETED' && evt.cleared)
+          ) {
+            if (
+              phaseRef.current === 'authenticated' ||
+              phaseRef.current === 'central_authenticated'
+            ) {
+              commitState((prev) => ({
+                ...prev,
+                phase: 'unauthenticated',
+                authStage: 'idle',
+                authUid: null,
+                authEmail: null,
+                profile: null,
+                actor: null,
+                error: 'Sessão encerrada noutra aba do navegador.',
+                centralTransitioning: false,
+              }));
+            }
+          }
+        });
     const handleUnload = () => {
-      releaseTabSession(state.authUid);
+      releaseTabSession(authUidRef.current);
     };
-    if (typeof window !== 'undefined') {
+    if (!sandboxActive && typeof window !== 'undefined') {
       window.addEventListener('beforeunload', handleUnload);
     }
     return () => {
       unsubscribe();
       unsubTabs();
-      if (typeof window !== 'undefined') {
+      if (!sandboxActive && typeof window !== 'undefined') {
         window.removeEventListener('beforeunload', handleUnload);
       }
     };
-  }, [commitState, configured, repos, resolveUserSession, state.authUid]);
+  }, [commitState, configured, repos, resolveUserSession, sandboxActive]);
+
+  const devicesDeniedForUidRef = useRef<string | null>(null);
+
+  // Monitorização contínua de revogação remota do dispositivo actual (preserva contingencyQueue)
+  useEffect(() => {
+    const uid = state.authUid;
+    if (!uid) return;
+    if (state.phase !== 'authenticated' && state.phase !== 'central_authenticated') return;
+    if (devicesDeniedForUidRef.current === uid) return;
+
+    let disposed = false;
+    let unsubDevices: (() => void) | null = null;
+    let immediateDenied = false;
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      if (unsubDevices) {
+        const fn = unsubDevices;
+        unsubDevices = null;
+        fn();
+      }
+    };
+
+    unsubDevices = repos.zeroTrust.subscribeDevicesForUid(uid, {
+      onData: (devices) => {
+        if (disposed) return;
+        const localDesc = readLocalDeviceDescriptorSync();
+        if (!localDesc) return;
+        const current = devices.find((d) => d.deviceId === localDesc.deviceId);
+        if (current && current.status === 'REVOKED') {
+          const hasPending = hasPendingContingencyForUid(uid);
+          isIsolatingRef.current = true;
+          clearSessionAlias(uid);
+          clearCentralSessionSigningKeys();
+          void repos.auth
+            .isolateAndResetSession({
+              flushPendingOnline: false,
+              hasPendingWrites: hasPending,
+              allowPurgeWithoutFlush: false,
+            })
+            .finally(() => {
+              isIsolatingRef.current = false;
+              commitState({
+                phase: 'blocked',
+                authStage: 'idle',
+                authUid: null,
+                authEmail: null,
+                profile: null,
+                actor: null,
+                bootstrapInitialized: bootstrapInitializedRef.current,
+                error: hasPending
+                  ? `Dispositivo revogado remotamente (${current.revokedReason ?? 'bloqueio administrativo'}). Registos offline preservados na fila de contingência.`
+                  : `Dispositivo revogado remotamente (${current.revokedReason ?? 'bloqueio administrativo'}).`,
+                centralTransitioning: false,
+              });
+            });
+        }
+      },
+      onError: (err) => {
+        const raw = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+        if (raw.includes('permission-denied') || raw.includes('missing or insufficient permissions')) {
+          devicesDeniedForUidRef.current = uid;
+          immediateDenied = true;
+          cleanup();
+        }
+      },
+    });
+    if (immediateDenied) {
+      cleanup();
+    }
+    return cleanup;
+  }, [commitState, repos, state.authUid, state.phase]);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
@@ -417,6 +667,23 @@ export function useSincraAuth() {
   );
 
   const cancelCentralAccess = useCallback(async () => {
+    if (import.meta.env.DEV && isDevSandboxRepositoriesActive()) {
+      const { deactivateDevSandbox } = await import('../dev/devSandboxRepository');
+      deactivateDevSandbox();
+      commitState({
+        phase: isFirebaseConfigured() ? 'unauthenticated' : 'unconfigured',
+        authStage: 'idle',
+        authUid: null,
+        authEmail: null,
+        profile: null,
+        actor: null,
+        bootstrapInitialized: state.bootstrapInitialized,
+        error: null,
+        centralTransitioning: false,
+      });
+      return;
+    }
+
     isIsolatingRef.current = true;
     try {
       await repos.auth.isolateAndResetSession({
@@ -461,12 +728,14 @@ export function useSincraAuth() {
           );
         }
 
-        const switchCheck = canSwitchAccountInBrowser(authUser.uid);
-        if (!switchCheck.allowed) {
-          await repos.auth.signOut();
-          throw new Error(
-            switchCheck.reason ?? 'Troca para Painel Central bloqueada por cache anterior pendente.'
-          );
+        if (!(import.meta.env.DEV && isDevSandboxRepositoriesActive())) {
+          const switchCheck = canSwitchAccountInBrowser(authUser.uid);
+          if (!switchCheck.allowed) {
+            await repos.auth.signOut();
+            throw new Error(
+              switchCheck.reason ?? 'Troca para Painel Central bloqueada por cache anterior pendente.'
+            );
+          }
         }
 
         // Leitura directa no servidor (nunca em cache offline)
@@ -493,7 +762,12 @@ export function useSincraAuth() {
         }
 
         const actor = buildActorFromProfile(profile);
-        markTabSessionActive(authUser.uid);
+        if (import.meta.env.DEV && isDevSandboxRepositoriesActive()) {
+          const { switchDevSandboxPanel } = await import('../dev/devSandboxRepository');
+          switchDevSandboxPanel('central');
+        } else {
+          markTabSessionActive(authUser.uid);
+        }
         commitState({
           phase: 'central_authenticated',
           authStage: 'idle',
@@ -552,7 +826,7 @@ export function useSincraAuth() {
           email: state.authEmail,
         });
         const user = await repos.auth.reloadCurrentUser();
-        await resolveUserSession(user);
+        await resolveUserSession(user, { force: true });
       } catch (err) {
         commitState((prev) => ({ ...prev, error: formatReadableSyncError(err) }));
         throw err;
@@ -580,13 +854,32 @@ export function useSincraAuth() {
 
   const recheckVerification = useCallback(async () => {
     const user = await repos.auth.reloadCurrentUser();
-    await resolveUserSession(user);
+    await resolveUserSession(user, { force: true });
   }, [repos, resolveUserSession]);
 
   const signOut = useCallback(
     async (knownPendingWrites = 0) => {
+      if (import.meta.env.DEV && isDevSandboxRepositoriesActive()) {
+        const { deactivateDevSandbox } = await import('../dev/devSandboxRepository');
+        deactivateDevSandbox();
+        commitState({
+          phase: isFirebaseConfigured() ? 'unauthenticated' : 'unconfigured',
+          authStage: 'idle',
+          authUid: null,
+          authEmail: null,
+          profile: null,
+          actor: null,
+          bootstrapInitialized: null,
+          error: null,
+          centralTransitioning: false,
+        });
+        return;
+      }
+
       const currentUid = state.authUid;
       clearSentinelLockState(currentUid);
+      clearSessionAlias(currentUid);
+      clearCentralSessionSigningKeys();
       const hasPending =
         knownPendingWrites > 0 || hasPendingContingencyForUid(currentUid);
 
@@ -621,6 +914,54 @@ export function useSincraAuth() {
     [commitState, repos, state.authUid, state.bootstrapInitialized]
   );
 
+  const signInWithDevCode = useCallback(
+    async (
+      code: string,
+      panel: 'central' | 'operational',
+      role: RoleCode = 'ADMIN_NACIONAL'
+    ): Promise<boolean> => {
+      if (!import.meta.env.DEV) return false;
+      const { activateDevSandbox } = await import('../dev/devSandboxRepository');
+      const ok = activateDevSandbox(code, panel, role);
+      if (!ok) {
+        throw new Error('Código de acesso DEV inválido.');
+      }
+      return true;
+    },
+    []
+  );
+
+  const verifyActivationToken = useCallback(
+    async (rawToken: string): Promise<ActivationCodePreview> => {
+      try {
+        return await repos.zeroTrust.verifyActivationTokenByRaw(rawToken);
+      } catch (err) {
+        const msg = formatReadableSyncError(err);
+        commitState((prev) => ({ ...prev, error: msg }));
+        throw err;
+      }
+    },
+    [commitState, repos]
+  );
+
+  const activateWithToken = useCallback(
+    async (input: ActivateAccountWithTokenInput) => {
+      commitState((prev) => ({ ...prev, error: null, authStage: 'authenticating' }));
+      try {
+        const authUser = await repos.zeroTrust.activateAccountWithToken(input);
+        await resolveUserSession(authUser);
+      } catch (err) {
+        commitState((prev) => ({
+          ...prev,
+          authStage: 'idle',
+          error: formatReadableSyncError(err),
+        }));
+        throw err;
+      }
+    },
+    [commitState, repos, resolveUserSession]
+  );
+
   const clearError = useCallback(() => {
     commitState((prev) => ({ ...prev, error: null }));
   }, [commitState]);
@@ -635,8 +976,12 @@ export function useSincraAuth() {
     authenticateForCentralPanel,
     registerBootstrapAccount,
     completeBootstrap,
+    verifyActivationToken,
+    activateWithToken,
     sendPasswordReset,
     resendVerification,
     recheckVerification,
+    signInWithDevCode: import.meta.env.DEV ? signInWithDevCode : undefined,
+    isSandboxActive: sandboxActive,
   };
 }

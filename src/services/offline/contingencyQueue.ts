@@ -1,4 +1,5 @@
 import type { AssetStatus, Movement, MovementType } from '../../types';
+import { stripExplicitNipPatterns } from '../../utils/masking';
 
 export type ContingencyStatus =
   | 'PENDING_SYNC'
@@ -38,6 +39,20 @@ export interface StorageLike {
 
 export const CONTINGENCY_KEY_PREFIX = 'sincra_cq_v1:';
 export const CONTINGENCY_UPDATED_EVENT = 'sincra:contingency-updated';
+
+function sanitizeQueuePayload(payload: ContingencyPayload): ContingencyPayload {
+  return {
+    kind: payload.kind,
+    tipo: payload.tipo,
+    bemId: payload.bemId,
+    bemNumeroSerie: payload.bemNumeroSerie,
+    unidadeDestinoId: payload.unidadeDestinoId,
+    responsavelRecebedorId: payload.responsavelRecebedorId || null,
+    docReferencia: stripExplicitNipPatterns(payload.docReferencia).trim(),
+    observacoes: stripExplicitNipPatterns(payload.observacoes).trim(),
+    estadoBemResultante: payload.estadoBemResultante,
+  };
+}
 
 function resolveStorage(storage?: StorageLike): StorageLike | null {
   if (storage) return storage;
@@ -128,9 +143,11 @@ export function enqueueContingencyEntry(
   storage?: StorageLike
 ): ContingencyEntry {
   const entries = readContingencyQueue(input.uid, storage);
-  const dedupKey =
-    input.dedupKey ??
-    buildMovementDedupKey(input.uid, input.unidadeOrigem, input.payload);
+  const safePayload = sanitizeQueuePayload(input.payload);
+  const safeMotivo = input.motivoRejeicao ? stripExplicitNipPatterns(input.motivoRejeicao) : null;
+  const dedupKey = input.dedupKey
+    ? stripExplicitNipPatterns(input.dedupKey)
+    : buildMovementDedupKey(input.uid, input.unidadeOrigem, safePayload);
 
   const isLockedStatus =
     input.status === 'REJECTED_LOCKDOWN' || input.status === 'REJECTED_POLICY';
@@ -149,7 +166,7 @@ export function enqueueContingencyEntry(
       ...current,
       timestamp: input.timestamp,
       status: input.status,
-      motivoRejeicao: input.motivoRejeicao ?? current.motivoRejeicao,
+      motivoRejeicao: safeMotivo ?? current.motivoRejeicao,
       lockedForAutoReplay: Boolean(
         current.lockedForAutoReplay || input.lockedForAutoReplay || isLockedStatus
       ),
@@ -166,19 +183,9 @@ export function enqueueContingencyEntry(
     uid: input.uid,
     unidadeOrigem: input.unidadeOrigem,
     timestamp: input.timestamp,
-    payload: {
-      kind: input.payload.kind,
-      tipo: input.payload.tipo,
-      bemId: input.payload.bemId,
-      bemNumeroSerie: input.payload.bemNumeroSerie,
-      unidadeDestinoId: input.payload.unidadeDestinoId,
-      responsavelRecebedorId: input.payload.responsavelRecebedorId,
-      docReferencia: input.payload.docReferencia,
-      observacoes: input.payload.observacoes,
-      estadoBemResultante: input.payload.estadoBemResultante,
-    },
+    payload: safePayload,
     status: input.status,
-    motivoRejeicao: input.motivoRejeicao ?? null,
+    motivoRejeicao: safeMotivo,
     lockedForAutoReplay: Boolean(input.lockedForAutoReplay || isLockedStatus),
   };
 
@@ -200,7 +207,7 @@ export function markContingencyRejected(
   const updated: ContingencyEntry = {
     ...entries[idx],
     status,
-    motivoRejeicao,
+    motivoRejeicao: stripExplicitNipPatterns(motivoRejeicao),
     lockedForAutoReplay: true,
     timestamp: new Date().toISOString(),
   };

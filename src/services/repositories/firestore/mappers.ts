@@ -18,7 +18,12 @@ import type {
   SyncMetadata,
   Unit,
 } from '../../../types';
-import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
+import {
+  PROTECTED_PII_PLACEHOLDER,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+} from '../../../utils/masking';
+import { normalizeUnitCode } from '../../../utils/unitCode';
 import {
   buildExtendedAncestorIdsForUnit,
   inferDefaultBranchType,
@@ -100,7 +105,13 @@ export function mapUnitData(
       ? data.delegacaoMunicipalId
       : rawJurisdiction;
 
+  const unitCode =
+    typeof data.unitCode === 'string' && data.unitCode.trim().length > 0
+      ? normalizeUnitCode(data.unitCode)
+      : undefined;
+
   const needsTerritorialMigration =
+    !unitCode ||
     !data.provinceId ||
     !data.tipoUnidade ||
     !Array.isArray(data.ancestorIds) ||
@@ -110,6 +121,7 @@ export function mapUnitData(
     id,
     nome: String(data.nome ?? ''),
     codigo: String(data.codigo ?? ''),
+    unitCode,
     provincia: provinceIdToLegacyName(provinceId),
     provinceId,
     tipoUnidade,
@@ -198,6 +210,7 @@ export function appendAuditToBatch(
     unidadeAncestorIds?: string[];
     actor: ActorContext;
     resumo: string;
+    canViewPii?: boolean;
   }
 ): string {
   const logId = generateDocId('log');
@@ -207,6 +220,7 @@ export function appendAuditToBatch(
   const unidadeAncestorIds = Array.from(
     new Set([...(params.unidadeAncestorIds ?? []), params.unidadeId])
   );
+  const canStoreActorPii = params.canViewPii !== false && !isAuditorRole(params.actor.role);
 
   // Separação documental de PII: audit_logs guarda apenas referência institucional;
   // o nome real do utilizador fica isolado em /pii_records (negado aos Auditores).
@@ -232,7 +246,9 @@ export function appendAuditToBatch(
     unidadeId: params.unidadeId,
     provinceId,
     unidadeAncestorIds,
-    actorNome: params.actor.nome,
+    actorNome: canStoreActorPii
+      ? params.actor.nome
+      : getPersonnelOperationalCodename(params.actor.uid),
   });
 
   return logId;

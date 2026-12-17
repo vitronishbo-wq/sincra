@@ -1,6 +1,36 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { AppShell } from '../components/AppShell';
+import { CentralAdminShell } from '../components/CentralAdminShell';
+import { QuickVerifyModal } from '../components/QuickVerifyModal';
+import {
+  TargetResponsiblePicker,
+  buildResponsibleLookupOptions,
+  filterResponsibleLookupOptions,
+  resolveTargetResponsiblePayload,
+} from '../components/TargetResponsiblePicker';
+import { TerritorySelector } from '../components/TerritorySelector';
+import { UnitFormModal } from '../components/UnitFormModal';
+import {
+  UnitInlinePicker,
+  buildUnitDetailsMetadata,
+  computeFloatingBoxPosition,
+  filterUnitPickerOptions,
+  resolveUnitSyncDisplayStatus,
+} from '../components/UnitInlinePicker';
+import { DashboardPage } from '../pages/DashboardPage';
+import { InventoryPage } from '../pages/InventoryPage';
+import { MovementsPage } from '../pages/MovementsPage';
+import { UsersPage } from '../pages/UsersPage';
+import {
+  OperationType,
+  formatReadableSyncError,
+  handleFirestoreError,
+  logFirestoreErrorOnce,
+} from '../services/firebase/errors';
 
 const swReloadMock = vi.fn(async () => undefined);
 const swUpdateMock = vi.fn(async () => undefined);
@@ -34,6 +64,18 @@ import {
   validateOfficialCatalogSeed,
 } from '../data/angolaGeography';
 import { MOCK_TERRITORIAL_UNITS } from '../data/mockSincraData';
+import {
+  DEV_SANDBOX_ACCESS_CODE,
+  activateDevSandbox,
+  deactivateDevSandbox,
+  devSandboxRepositories,
+  getDevSandboxSessionSnapshot,
+  resetDevSandboxData,
+  seedDevSandboxDemo,
+  switchDevSandboxPanel,
+  switchDevSandboxRole,
+} from '../dev/devSandboxRepository';
+import { getRepositories, isDevSandboxRepositoriesActive } from '../services/repositories';
 import { mapUnitData } from '../services/repositories/firestore/mappers';
 import { mapPolicyDoc } from '../services/repositories/firestore/securityPolicyRepository';
 import {
@@ -73,11 +115,44 @@ import {
   shouldTriggerChunkRecovery,
 } from '../services/pwa/liveUpdater';
 import {
+  buildOpaqueReference,
+  computePublicKeyFingerprint,
+  exportPublicKeyJwk,
+  generateActivationToken,
+  generateEcdsaP256KeyPair,
+  generateRotatingSessionAlias,
+  normalizeActivationToken,
+  sha256Hex,
+  signCarryCredential,
+  verifyCarryCredentialOffline,
+} from '../services/security/webCrypto';
+import {
+  clearSessionAlias,
+  getOrRotateSessionAlias,
+  readOfflineZeroTrustCache,
+  writeOfflineZeroTrustCache,
+} from '../services/security/localDeviceIdentity';
+import { encodeQrMatrix } from '../services/security/miniQrSvg';
+import {
+  buildJurisdictionalLookupIndex,
+  executeTacticalLookup,
+  hashNipToken,
+  maskNipValue,
+} from '../services/security/tacticalLookupService';
+import {
+  formatUnitOptionLabel,
+  generateOrganicUnitCode,
+  isValidUnitCode,
+  matchesUnitFilter,
+} from '../utils/unitCode';
+import {
   ANGOLA_PROVINCES,
   type ActorContext,
   type AppUser,
   type Asset,
   type AuditLog,
+  type CarryCredentialPayload,
+  type CredentialPublicKeyRecord,
   type Movement,
   type Personnel,
   type PiiRecord,
@@ -96,18 +171,28 @@ import {
   PROTECTED_PII_PLACEHOLDER,
   REDACTED_ID,
   REDACTED_NAME,
+  getPersonnelOperationalCodename,
   maskEmail,
   maskMatricula,
   maskPersonName,
   projectAssetForActor,
   projectAuditLogForActor,
   projectMovementForActor,
+  projectPersonnelForActor,
+  projectUserForActor,
 } from '../utils/masking';
+import {
+  buildTerritorialCatalogTelemetry,
+  isOfflineOrUnavailableError,
+  isPermissionDeniedError,
+  resolveCatalogResourceState,
+} from '../utils/territorialCatalogState';
 import {
   canAdminModifyUser,
   canManageTerritorialCatalog,
   canManageUnits,
   canManageUsers,
+  canReadUsersScope,
   canRegisterMovement,
   canTransitionAssetStatus,
   canWriteInventory,
@@ -115,6 +200,7 @@ import {
   evaluateEffectiveCapabilities,
   getAssignableRolesForCreator,
   isCriticalMovementBlockedOffline,
+  isProfileActiveForRules,
   isRoleWithinPolicyCeiling,
   isUnitWithinScope,
   resolveEffectiveSectorPolicy,
@@ -125,6 +211,7 @@ import {
 import {
   assertValidUnitTopology,
   buildExtendedAncestorIdsForUnit,
+  deriveUnitFormTerritory,
   getAllowedParentTypesForUnitType,
   planSubtreeReparent,
   resolveAndValidateUnitTopology,
@@ -740,7 +827,7 @@ describe('SINCRA — Exportação CSV Segura e Sem Injeção de Fórmulas', () =
     ];
 
     const invCsvAuditor = buildInventoryCsv(assets, SAMPLE_UNITS, 'AUDITOR_NACIONAL');
-    expect(invCsvAuditor).toContain('Unidade Central Luanda (UCL-01)');
+    expect(invCsvAuditor).toContain('[UCL-01] — Unidade Central Luanda');
     expect(invCsvAuditor).toContain('Pendente');
     expect(invCsvAuditor).toContain(REDACTED_NAME);
     expect(invCsvAuditor).not.toContain('Carlos António');
@@ -2645,8 +2732,3250 @@ describe('SINCRA — Topologia Orgânica, Dupla Ancoragem (Dec. Exec. 487/18) e 
       esqCaala.id,
     ]);
   });
+
+  it('deriva herança territorial automática do superior (deriveUnitFormTerritory) e limpa incompatibilidades ao trocar superior', () => {
+    const caalaCom = OFFICIAL_COMMUNES_SEED.find((c) => c.municipalityId === 'huambo__caala');
+    const bailundoCom = OFFICIAL_COMMUNES_SEED.find((c) => c.municipalityId === 'huambo__bailundo');
+    expect(caalaCom).toBeDefined();
+    expect(bailundoCom).toBeDefined();
+
+    // 1. Nível Provincial: Comando Provincial permite escolher província e município opcional
+    const cmdProvDerived = deriveUnitFormTerritory({
+      tipoUnidade: 'COMANDO_PROVINCIAL',
+      parentUnit: cmdNac,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'huambo',
+      manualMunicipalityId: 'huambo__huambo',
+      manualCommuneId: null,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(cmdProvDerived.lockProvince).toBe(false);
+    expect(cmdProvDerived.lockMunicipality).toBe(false);
+    expect(cmdProvDerived.provinceId).toBe('huambo');
+    expect(cmdProvDerived.municipalityId).toBe('huambo__huambo');
+
+    // Direcção Provincial sob Comando Provincial herda e trava província, mantendo município opcional
+    const dirProvDerived = deriveUnitFormTerritory({
+      tipoUnidade: 'DIRECCAO_PROVINCIAL',
+      parentUnit: cmdProvHuambo,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'luanda',
+      manualMunicipalityId: 'luanda__ingombota',
+      manualCommuneId: null,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(dirProvDerived.lockProvince).toBe(true);
+    expect(dirProvDerived.lockMunicipality).toBe(false);
+    expect(dirProvDerived.provinceId).toBe('huambo');
+    expect(dirProvDerived.municipalityId).toBeNull();
+
+    // 2. Comando Municipal sob Comando Provincial: herda e trava província, limpa município incompatível
+    const cmdMunReset = deriveUnitFormTerritory({
+      tipoUnidade: 'COMANDO_MUNICIPAL',
+      parentUnit: cmdProvHuambo,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'luanda',
+      manualMunicipalityId: 'luanda__ingombota',
+      manualCommuneId: null,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(cmdMunReset.lockProvince).toBe(true);
+    expect(cmdMunReset.lockMunicipality).toBe(false);
+    expect(cmdMunReset.provinceId).toBe('huambo');
+    expect(cmdMunReset.municipalityId).toBeNull();
+
+    // 3. Subordinadas a Unidade Municipal (Esquadra / Posto / SPCB / Executiva / Outra):
+    // herdam e travam província + município e limitam/limpam comuna ao trocar superior
+    const esqUnderCaala = deriveUnitFormTerritory({
+      tipoUnidade: 'ESQUADRA',
+      parentUnit: cmdMunCaala,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'luanda',
+      manualMunicipalityId: 'luanda__ingombota',
+      manualCommuneId: caalaCom!.id,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(esqUnderCaala.lockProvince).toBe(true);
+    expect(esqUnderCaala.lockMunicipality).toBe(true);
+    expect(esqUnderCaala.provinceId).toBe('huambo');
+    expect(esqUnderCaala.municipalityId).toBe('huambo__caala');
+    expect(esqUnderCaala.communeId).toBe(caalaCom!.id);
+    expect(esqUnderCaala.effectiveJurisdictionCommandId).toBe(cmdMunCaala.id);
+
+    // Troca superior de Caála para Bailundo -> recalcula município e limpa comuna da Caála
+    const esqSwitchedToBailundo = deriveUnitFormTerritory({
+      tipoUnidade: 'ESQUADRA',
+      parentUnit: cmdMunBailundo,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'huambo',
+      manualMunicipalityId: 'huambo__caala',
+      manualCommuneId: caalaCom!.id,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(esqSwitchedToBailundo.lockProvince).toBe(true);
+    expect(esqSwitchedToBailundo.lockMunicipality).toBe(true);
+    expect(esqSwitchedToBailundo.municipalityId).toBe('huambo__bailundo');
+    expect(esqSwitchedToBailundo.communeId).toBeNull();
+
+    // Posto sob Esquadra + OUTRA_UNIDADE sob Comando Municipal também travam província e município
+    const postoUnderEsq = deriveUnitFormTerritory({
+      tipoUnidade: 'POSTO_POLICIAL',
+      parentUnit: esqCaala,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'benguela',
+      manualMunicipalityId: 'benguela__benguela',
+      manualCommuneId: bailundoCom!.id,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(postoUnderEsq.lockProvince).toBe(true);
+    expect(postoUnderEsq.lockMunicipality).toBe(true);
+    expect(postoUnderEsq.provinceId).toBe('huambo');
+    expect(postoUnderEsq.municipalityId).toBe('huambo__caala');
+    expect(postoUnderEsq.communeId).toBeNull();
+    expect(postoUnderEsq.effectiveJurisdictionCommandId).toBe(cmdMunCaala.id);
+
+    const spcbDualAnchored = deriveUnitFormTerritory({
+      tipoUnidade: 'PROTECCAO_CIVIL',
+      parentUnit: dirSpcbHuambo,
+      jurisdictionCommandUnit: cmdMunCaala,
+      manualProvinceId: 'luanda',
+      manualMunicipalityId: null,
+      manualCommuneId: null,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(spcbDualAnchored.lockProvince).toBe(true);
+    expect(spcbDualAnchored.lockMunicipality).toBe(true);
+    expect(spcbDualAnchored.provinceId).toBe('huambo');
+    expect(spcbDualAnchored.municipalityId).toBe('huambo__caala');
+    expect(spcbDualAnchored.effectiveJurisdictionCommandId).toBe(cmdMunCaala.id);
+
+    const outraUnderMun = deriveUnitFormTerritory({
+      tipoUnidade: 'OUTRA_UNIDADE',
+      parentUnit: cmdMunCaala,
+      jurisdictionCommandUnit: null,
+      manualProvinceId: 'luanda',
+      manualMunicipalityId: 'luanda__ingombota',
+      manualCommuneId: null,
+      municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      communes: OFFICIAL_COMMUNES_SEED,
+    });
+    expect(outraUnderMun.lockProvince).toBe(true);
+    expect(outraUnderMun.lockMunicipality).toBe(true);
+    expect(outraUnderMun.municipalityId).toBe('huambo__caala');
+  });
+
+  it('bloqueia ciclos transitivos, auto-subordinação, referências inexistentes e incompatibilidades cruzadas preservando legados', () => {
+    const caalaCom = OFFICIAL_COMMUNES_SEED.find((c) => c.municipalityId === 'huambo__caala');
+    const bailundoCom = OFFICIAL_COMMUNES_SEED.find((c) => c.municipalityId === 'huambo__bailundo');
+    expect(caalaCom).toBeDefined();
+    expect(bailundoCom).toBeDefined();
+
+    // 1. Auto-subordinação bloqueada
+    const selfParent = resolveAndValidateUnitTopology(
+      {
+        nome: 'Auto',
+        codigo: 'AUTO-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        unitId: cmdMunCaala.id,
+        parentUnit: cmdMunCaala,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(selfParent.valid).toBe(false);
+    expect(selfParent.blockingErrors.length).toBeGreaterThan(0);
+
+    // 2. Ciclo transitivo mesmo com ancestorIds vazios/desactualizados
+    const staleRoot: Unit = { ...cmdProvHuambo, id: 'u-cyc-root', ancestorIds: [] };
+    const staleMid: Unit = {
+      ...cmdMunCaala,
+      id: 'u-cyc-mid',
+      unidadeSuperiorId: 'u-cyc-root',
+      ancestorIds: [],
+    };
+    const staleLeaf: Unit = {
+      ...esqCaala,
+      id: 'u-cyc-leaf',
+      unidadeSuperiorId: 'u-cyc-mid',
+      ancestorIds: [],
+    };
+    const transitiveCycle = resolveAndValidateUnitTopology(
+      {
+        nome: 'Root Ciclico',
+        codigo: 'CYC-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_PROVINCIAL',
+        municipalityId: 'huambo__huambo',
+        communeId: null,
+        unidadeSuperiorId: 'u-cyc-leaf',
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        unitId: 'u-cyc-root',
+        parentUnit: staleLeaf,
+        existingUnits: [staleRoot, staleMid, staleLeaf],
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(transitiveCycle.valid).toBe(false);
+    expect(transitiveCycle.blockingErrors.some((m) => m.includes('Ciclo hierárquico'))).toBe(true);
+
+    // 3. Referência superior inexistente bloqueada
+    const missingParent = resolveAndValidateUnitTopology(
+      {
+        nome: 'Esquadra Fantasma',
+        codigo: 'FAN-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'ESQUADRA',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: 'id-inexistente',
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: null,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(missingParent.valid).toBe(false);
+    expect(missingParent.blockingErrors.length).toBeGreaterThan(0);
+
+    // 4. Localização cruzada: município de outra província & comuna de outro município & comuna sem município
+    const crossMun = resolveAndValidateUnitTopology(
+      {
+        nome: 'Comando Municipal Cruzado',
+        codigo: 'CRZ-1',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        municipalityId: 'luanda__ingombota',
+        communeId: null,
+        unidadeSuperiorId: cmdProvHuambo.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdProvHuambo,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(crossMun.valid).toBe(false);
+    expect(crossMun.blockingErrors.length).toBeGreaterThan(0);
+
+    const crossCom = resolveAndValidateUnitTopology(
+      {
+        nome: 'Esquadra Comuna Cruzada',
+        codigo: 'CRZ-2',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'ESQUADRA',
+        municipalityId: 'huambo__caala',
+        communeId: bailundoCom!.id,
+        unidadeSuperiorId: cmdMunCaala.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdMunCaala,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+        communes: OFFICIAL_COMMUNES_SEED,
+      }
+    );
+    expect(crossCom.valid).toBe(false);
+    expect(crossCom.blockingErrors.length).toBeGreaterThan(0);
+
+    const comWithoutMun = resolveAndValidateUnitTopology(
+      {
+        nome: 'Comando Provincial Com Comuna Sem Município',
+        codigo: 'CRZ-3',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_PROVINCIAL',
+        municipalityId: null,
+        communeId: caalaCom!.id,
+        unidadeSuperiorId: cmdNac.id,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: cmdNac,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+        communes: OFFICIAL_COMMUNES_SEED,
+      }
+    );
+    expect(comWithoutMun.valid).toBe(false);
+    expect(comWithoutMun.blockingErrors.length).toBeGreaterThan(0);
+
+    // 5. Campos por escolher (sem erro real): valid=false, mas blockingErrors=[]
+    const incompleteDraft = resolveAndValidateUnitTopology(
+      {
+        nome: 'Nova Esquadra',
+        codigo: 'NE-01',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'ESQUADRA',
+        municipalityId: null,
+        communeId: null,
+        unidadeSuperiorId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        parentUnit: null,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(incompleteDraft.valid).toBe(false);
+    expect(incompleteDraft.errors.length).toBeGreaterThan(0);
+    expect(incompleteDraft.blockingErrors).toEqual([]);
+
+    // 6. Compatibilidade legada preservada em COMANDO_MUNICIPAL antigo sem superior definido
+    const legacyCompatible = resolveAndValidateUnitTopology(
+      {
+        nome: 'Delegação Legada',
+        codigo: 'LEG-01',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+      },
+      {
+        allowLegacyCompatibility: true,
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED,
+      }
+    );
+    expect(legacyCompatible.valid).toBe(true);
+    expect(legacyCompatible.blockingErrors).toEqual([]);
+  });
 });
 
+describe('SINCRA — Sandbox DEV (Acesso 123654 sem Impacto em Produção)', () => {
+  it('activa com código 123654, alterna painéis/perfis em memória e desactiva restaurando repositórios Firestore', async () => {
+    expect(activateDevSandbox('000000', 'central')).toBe(false);
+    expect(isDevSandboxRepositoriesActive()).toBe(false);
+
+    expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'central')).toBe(true);
+    expect(isDevSandboxRepositoriesActive()).toBe(true);
+    expect(getDevSandboxSessionSnapshot()?.panel).toBe('central');
+    expect(getDevSandboxSessionSnapshot()?.role).toBe('ADMIN_NACIONAL');
+
+    const repos = getRepositories();
+    const user = await repos.users.getByUid('dev_admin_nac');
+    expect(user?.role).toBe('ADMIN_NACIONAL');
+
+    switchDevSandboxRole('ADMIN_MUNICIPAL');
+    expect(getDevSandboxSessionSnapshot()?.panel).toBe('operational');
+    expect(getDevSandboxSessionSnapshot()?.role).toBe('ADMIN_MUNICIPAL');
+
+    switchDevSandboxPanel('central');
+    expect(getDevSandboxSessionSnapshot()?.panel).toBe('central');
+    expect(getDevSandboxSessionSnapshot()?.role).toBe('ADMIN_NACIONAL');
+
+    resetDevSandboxData();
+    deactivateDevSandbox();
+    expect(isDevSandboxRepositoriesActive()).toBe(false);
+    expect(getDevSandboxSessionSnapshot()).toBeNull();
+  });
+
+  it('isola estritamente o SANDBOX DEV atrás de import.meta.env.DEV (sem CSS hiding nem resíduo em dist/)', () => {
+    const rootDir = path.resolve(process.cwd());
+    const appSource = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
+    const loginSource = fs.readFileSync(path.join(rootDir, 'src/pages/LoginPage.tsx'), 'utf8');
+    const mainSource = fs.readFileSync(path.join(rootDir, 'src/main.tsx'), 'utf8');
+    const repoIdxSource = fs.readFileSync(path.join(rootDir, 'src/services/repositories/index.ts'), 'utf8');
+
+    expect(appSource).toContain('import.meta.env.DEV');
+    expect(loginSource).toContain('{import.meta.env.DEV &&');
+    expect(mainSource).toContain('if (import.meta.env.DEV)');
+    expect(repoIdxSource).toContain('if (!import.meta.env.DEV)');
+
+    const distAssetsDir = path.join(rootDir, 'dist/assets');
+    if (fs.existsSync(distAssetsDir)) {
+      const jsFiles = fs
+        .readdirSync(distAssetsDir)
+        .filter((f) => f.endsWith('.js'))
+        .map((f) => fs.readFileSync(path.join(distAssetsDir, f), 'utf8'));
+      const combined = jsFiles.join('\n');
+      expect(combined).not.toContain('DEV_SANDBOX_ACCESS_CODE');
+      expect(combined).not.toContain('DevSandboxSwitcher');
+      expect(combined).not.toContain('Acesso Rápido DEV');
+      expect(combined).not.toContain('123654');
+    }
+  });
+});
+
+describe('SINCRA — Zero Trust Identity, Credenciais ECDSA P-256 e Dispositivos Confiáveis', () => {
+  it('gera tokens únicos >= 128 bits via crypto.getRandomValues, armazena apenas hash SHA-256 e impede reutilização', async () => {
+    const { rawToken, canonicalToken } = generateActivationToken();
+    // 20 bytes (160 bits) em Base32 -> 32 caracteres canónicos
+    expect(canonicalToken.length).toBeGreaterThanOrEqual(32);
+    expect(normalizeActivationToken(rawToken)).toBe(canonicalToken);
+
+    const hashA = await sha256Hex(canonicalToken);
+    const hashB = await sha256Hex(normalizeActivationToken(rawToken.toLowerCase()));
+    expect(hashA).toMatch(/^[a-f0-9]{64}$/);
+    expect(hashA).toBe(hashB);
+
+    // Testa ciclo completo de emissão e consumo atómico no repositório sandbox
+    expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'central')).toBe(true);
+    resetDevSandboxData();
+    const repos = getRepositories();
+    const adminActor: ActorContext = {
+      uid: 'dev_admin_nac',
+      nome: 'Cmdt. Silveira Neto',
+      email: 'central@sincra.gov.ao',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+
+    const issued = await repos.zeroTrust.issueActivationCode(
+      {
+        targetLabel: 'Operador Teste Caála',
+        unidadeId: 'unit_esq_1_caala',
+        role: 'OPERADOR',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit_esq_1_caala',
+        provinceIds: ['huambo'],
+        expiresInHours: 24,
+      },
+      adminActor
+    );
+    expect(issued.rawToken).toBeTruthy();
+    expect(issued.tokenHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(issued.tokenHash).not.toContain(issued.rawToken);
+
+    const preview = await repos.zeroTrust.verifyActivationTokenByRaw(issued.rawToken);
+    expect(preview.unidadeId).toBe('unit_esq_1_caala');
+    expect(preview.role).toBe('OPERADOR');
+
+    const activatedUser = await repos.zeroTrust.activateAccountWithToken({
+      rawToken: issued.rawToken,
+      nome: 'Agente Zero Trust',
+      email: 'agente.zt@sincra.ao',
+      password: 'Password123!',
+    });
+    expect(activatedUser.uid).toBeTruthy();
+
+    // Segunda utilização do mesmo token deve falhar
+    await expect(repos.zeroTrust.verifyActivationTokenByRaw(issued.rawToken)).rejects.toThrow();
+
+    // Token revogado também deve falhar
+    const issued2 = await repos.zeroTrust.issueActivationCode(
+      {
+        targetLabel: 'Token Para Revogar',
+        unidadeId: 'unit_esq_1_caala',
+        role: 'OPERADOR',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit_esq_1_caala',
+        provinceIds: ['huambo'],
+        expiresInHours: 12,
+      },
+      adminActor
+    );
+    await repos.zeroTrust.revokeActivationCode(issued2.tokenHash, adminActor);
+    await expect(repos.zeroTrust.verifyActivationTokenByRaw(issued2.rawToken)).rejects.toThrow();
+
+    deactivateDevSandbox();
+  });
+
+  it('separa pseudónimo rotativo de sessão do Dicionário Central e exige justificação auditada', async () => {
+    const alias1 = generateRotatingSessionAlias();
+    expect(alias1).toMatch(/^OP-[A-F0-9]{4}-[A-F0-9]{4}$/);
+
+    const win = typeof window !== 'undefined' ? window : undefined;
+    if (win) {
+      clearSessionAlias('uid-pseudo-1');
+      const a = getOrRotateSessionAlias('uid-pseudo-1');
+      const b = getOrRotateSessionAlias('uid-pseudo-1');
+      expect(a).toBe(b);
+      const c = getOrRotateSessionAlias('uid-pseudo-1', true);
+      expect(c).not.toBe(a);
+      clearSessionAlias('uid-pseudo-1');
+    }
+
+    expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'central')).toBe(true);
+    resetDevSandboxData();
+    const repos = getRepositories();
+    const adminActor: ActorContext = {
+      uid: 'dev_admin_nac',
+      nome: 'Cmdt. Silveira Neto',
+      email: 'central@sincra.gov.ao',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+    const nonAdminActor: ActorContext = {
+      ...adminActor,
+      uid: 'dev_operador_esq1',
+      role: 'OPERADOR',
+      rawRole: 'OPERADOR',
+      scopeType: 'UNIT',
+      scopeMode: 'EXACT',
+      scopeUnitId: 'unit_esq_1_caala',
+      provinceIds: ['huambo'],
+    };
+
+    // Bloqueia acesso sem ADMIN_NACIONAL e bloqueia motivo curto/ausente
+    await expect(
+      repos.zeroTrust.lookupCentralIdentity('dev_operador_esq1', 'Inspecção interna', nonAdminActor)
+    ).rejects.toThrow();
+    await expect(
+      repos.zeroTrust.lookupCentralIdentity('dev_operador_esq1', 'curto', adminActor)
+    ).rejects.toThrow();
+
+    const lookup = await repos.zeroTrust.lookupCentralIdentity(
+      'dev_operador_esq1',
+      'Auditoria disciplinar n.º 42/2026',
+      adminActor
+    );
+    expect(lookup.entry?.uid).toBe('dev_operador_esq1');
+    expect(lookup.entry?.numeroNip).toBeTruthy();
+    expect(lookup.auditLogId).toBeTruthy();
+
+    const opaqueHolder = await buildOpaqueReference('PORT', 'NIP-123456');
+    expect(opaqueHolder).toMatch(/^PORT-[A-F0-9]{12}$/);
+    expect(opaqueHolder).not.toContain('123456');
+
+    deactivateDevSandbox();
+  });
+
+  it('assina credenciais ECDSA P-256 nativas, gera QR SVG e distingue os 4 estados offline + assinatura adulterada', async () => {
+    const keyPair = await generateEcdsaP256KeyPair({ extractable: false });
+    const pubJwk = await exportPublicKeyJwk(keyPair.publicKey);
+    const fingerprint = await computePublicKeyFingerprint(pubJwk);
+    expect(fingerprint).toMatch(/^[A-F0-9]{16}$/);
+
+    const pubRecord: CredentialPublicKeyRecord = {
+      keyVersion: 'v2026-test',
+      algorithm: 'ECDSA_P256_SHA256',
+      jwk: pubJwk,
+      active: true,
+      createdByUid: 'admin-1',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const nowMs = Date.parse('2026-06-15T12:00:00.000Z');
+    const payload: CarryCredentialPayload = {
+      credentialId: 'CRED-TEST-001',
+      weaponRef: 'ARMA-AABBCCDDEEFF',
+      holderRef: 'PORT-112233445566',
+      unitId: 'unit_esq_1_caala',
+      issuedAt: '2026-06-01T10:00:00.000Z',
+      expiresAt: '2026-12-31T23:59:59.000Z',
+      keyVersion: 'v2026-test',
+      purpose: 'PORTE_SERVICO',
+    };
+
+    const signed = await signCarryCredential(payload, keyPair.privateKey);
+    expect(signed.compactToken.startsWith('SINCRA1.')).toBe(true);
+    const qrMatrix = encodeQrMatrix(signed.compactToken);
+    expect(qrMatrix).not.toBeNull();
+    expect(qrMatrix!.length).toBeGreaterThanOrEqual(21);
+
+    // 1. Assinatura Válida (Sincronizada) (< 24h)
+    const syncedRes = await verifyCarryCredentialOffline({
+      rawInput: signed.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 4 * 3_600_000).toISOString(),
+      nowMs,
+      isRemoteUnit: false,
+      standardMaxAgeHours: 24,
+      remoteMaxAgeHours: 72,
+    });
+    expect(syncedRes.status).toBe('VALID_SYNCED');
+
+    // 2. Assinatura Válida (Revogação Desactualizada > 24h em perfil padrão, mas válida até 72h em unidade remota)
+    const staleStandard = await verifyCarryCredentialOffline({
+      rawInput: signed.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 36 * 3_600_000).toISOString(),
+      nowMs,
+      isRemoteUnit: false,
+      standardMaxAgeHours: 24,
+      remoteMaxAgeHours: 72,
+    });
+    expect(staleStandard.status).toBe('VALID_STALE_REVOCATIONS');
+
+    const validRemoteWithin72h = await verifyCarryCredentialOffline({
+      rawInput: signed.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 36 * 3_600_000).toISOString(),
+      nowMs,
+      isRemoteUnit: true,
+      standardMaxAgeHours: 24,
+      remoteMaxAgeHours: 72,
+    });
+    expect(validRemoteWithin72h.status).toBe('VALID_SYNCED');
+
+    const staleRemoteOver72h = await verifyCarryCredentialOffline({
+      rawInput: signed.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 80 * 3_600_000).toISOString(),
+      nowMs,
+      isRemoteUnit: true,
+      standardMaxAgeHours: 24,
+      remoteMaxAgeHours: 72,
+    });
+    expect(staleRemoteOver72h.status).toBe('VALID_STALE_REVOCATIONS');
+
+    // 3. Credencial Expirada
+    const expiredSigned = await signCarryCredential(
+      { ...payload, credentialId: 'CRED-TEST-EXP', expiresAt: '2026-06-10T00:00:00.000Z' },
+      keyPair.privateKey
+    );
+    const expiredRes = await verifyCarryCredentialOffline({
+      rawInput: expiredSigned.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 1_000).toISOString(),
+      nowMs,
+    });
+    expect(expiredRes.status).toBe('EXPIRED');
+
+    // 4. Credencial Revogada
+    const revokedRes = await verifyCarryCredentialOffline({
+      rawInput: signed.compactToken,
+      publicKeys: [pubRecord],
+      revocations: [
+        {
+          credentialId: 'CRED-TEST-001',
+          revoked: true,
+          reason: 'Suspensão cautelar',
+          unitId: 'unit_esq_1_caala',
+          revokedByUid: 'admin-1',
+          revokedAt: '2026-06-14T18:00:00.000Z',
+          syncMeta: CONFIRMED,
+        },
+      ],
+      lastRevocationSyncAt: new Date(nowMs - 1_000).toISOString(),
+      nowMs,
+    });
+    expect(revokedRes.status).toBe('REVOKED');
+
+    // 5. Payload adulterado deve invalidar assinatura
+    const parts = signed.compactToken.split('.');
+    const tamperedPayload = Buffer.from(
+      JSON.stringify({ ...payload, unitId: 'unit_outra' }),
+      'utf8'
+    ).toString('base64url');
+    const tamperedRes = await verifyCarryCredentialOffline({
+      rawInput: `SINCRA1.${tamperedPayload}.${parts[2]}`,
+      publicKeys: [pubRecord],
+      revocations: [],
+      lastRevocationSyncAt: new Date(nowMs - 1_000).toISOString(),
+      nowMs,
+    });
+    expect(tamperedRes.status).toBe('INVALID_SIGNATURE');
+  });
+
+  it('impõe limite de 3 dispositivos activos e revogação remota não apaga fila de contingência offline', async () => {
+    const origWindow = globalThis.window;
+    const makeMemStorage = () => {
+      const map = new Map<string, string>();
+      return {
+        getItem: (k: string) => map.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          map.set(k, v);
+        },
+        removeItem: (k: string) => {
+          map.delete(k);
+        },
+      };
+    };
+    const mockLocal = makeMemStorage();
+    const mockSession = makeMemStorage();
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: mockLocal, sessionStorage: mockSession },
+      configurable: true,
+    });
+
+    try {
+      expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'central')).toBe(true);
+      resetDevSandboxData();
+      const repos = getRepositories();
+      const adminActor: ActorContext = {
+        uid: 'dev_admin_nac',
+        nome: 'Cmdt. Silveira Neto',
+        email: 'central@sincra.gov.ao',
+        role: 'ADMIN_NACIONAL',
+        rawRole: 'ADMIN_NACIONAL',
+        isLegacyCompat: false,
+        unidadeId: 'unit_cmd_nac',
+        scopeType: 'NATIONAL',
+        scopeMode: 'NATIONAL',
+        scopeUnitId: null,
+        provinceIds: [],
+      };
+
+      const kp = await generateEcdsaP256KeyPair({ extractable: false });
+      const jwk = await exportPublicKeyJwk(kp.publicKey);
+      const fp = await computePublicKeyFingerprint(jwk);
+
+      for (let i = 1; i <= 3; i += 1) {
+        await repos.zeroTrust.registerOrHeartbeatDevice({
+          deviceId: `dev-limit-${i}`,
+          uid: 'uid-limit-test',
+          label: `Terminal ${i}`,
+          publicKeyFingerprint: fp,
+          publicKeyJwk: jwk,
+          maxActiveDevices: 3,
+        });
+      }
+
+      await expect(
+        repos.zeroTrust.registerOrHeartbeatDevice({
+          deviceId: 'dev-limit-4',
+          uid: 'uid-limit-test',
+          label: 'Terminal Excedente 4',
+          publicKeyFingerprint: fp,
+          publicKeyJwk: jwk,
+          maxActiveDevices: 3,
+        })
+      ).rejects.toThrow();
+
+      // Coloca movimento na fila de contingência do utilizador e revoga o dispositivo
+      enqueueContingencyEntry(
+        {
+          id: 'cq-zt-1',
+          uid: 'uid-limit-test',
+          unidadeOrigem: 'unit_esq_1_caala',
+          timestamp: '2026-06-15T12:00:00Z',
+          status: 'PENDING_SYNC',
+          motivoRejeicao: null,
+          lockedForAutoReplay: false,
+          payload: {
+            kind: 'MOVEMENT',
+            tipo: 'Atribuição',
+            bemId: 'bem_1',
+            bemNumeroSerie: 'MOT-HUA-00841',
+            unidadeDestinoId: 'unit_esq_1_caala',
+            responsavelRecebedorId: 'pers_1',
+            docReferencia: 'GUIA-ZT-1',
+            observacoes: 'Teste preservação contingência',
+            estadoBemResultante: 'Atribuído',
+          },
+        },
+        mockLocal
+      );
+
+      await repos.zeroTrust.revokeDevice('dev-limit-1', 'Perda do terminal', adminActor);
+
+      // Fila de contingência permanece intacta após revogação remota
+      const queueAfterRevoke = readContingencyQueue('uid-limit-test', mockLocal);
+      expect(queueAfterRevoke.length).toBe(1);
+      expect(queueAfterRevoke[0].id).toBe('cq-zt-1');
+
+      // Agora é possível registar um 3.º dispositivo após revogar um antigo
+      const replacement = await repos.zeroTrust.registerOrHeartbeatDevice({
+        deviceId: 'dev-limit-4',
+        uid: 'uid-limit-test',
+        label: 'Terminal Substituto',
+        publicKeyFingerprint: fp,
+        publicKeyJwk: jwk,
+        maxActiveDevices: 3,
+      });
+      expect(replacement.status).toBe('ACTIVE');
+
+      // Offline cache preserva configuração
+      writeOfflineZeroTrustCache({
+        lastRevocationSyncAt: '2026-06-15T12:00:00.000Z',
+      });
+      expect(readOfflineZeroTrustCache().lastRevocationSyncAt).toBe('2026-06-15T12:00:00.000Z');
+
+      removeSyncedContingencyEntry('uid-limit-test', 'cq-zt-1', mockLocal);
+      deactivateDevSandbox();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+      });
+    }
+  });
+});
+
+describe('SINCRA — Códigos Orgânicos (PROV-MUN-TIPO-SEQ), Migração Idempotente, Lookup Táctico e Tokens Vinculados', () => {
+  it('gera códigos orgânicos padronizados e formata/filtra selectores [unitCode] — Nome', () => {
+    const cmdNac = generateOrganicUnitCode({
+      provinceId: 'luanda',
+      municipalityId: null,
+      tipoUnidade: 'COMANDO_NACIONAL',
+      nome: 'Comando Geral PNA',
+    });
+    expect(cmdNac).toBe('LDA-NAC-CMD01');
+    expect(isValidUnitCode(cmdNac)).toBe(true);
+
+    const cmdHuambo = generateOrganicUnitCode({
+      provinceId: 'huambo',
+      municipalityId: 'huambo__huambo',
+      tipoUnidade: 'COMANDO_MUNICIPAL',
+      nome: 'Comando Municipal do Huambo',
+    });
+    expect(cmdHuambo).toBe('HUA-HUA-CMD01');
+
+    const armCaala = generateOrganicUnitCode({
+      provinceId: 'huambo',
+      municipalityId: 'huambo__caala',
+      tipoUnidade: 'OUTRA_UNIDADE',
+      nome: 'Armazém Logístico Central da Caála',
+    });
+    expect(armCaala).toBe('HUA-CAA-ARM01');
+
+    const esq1 = generateOrganicUnitCode({
+      provinceId: 'huambo',
+      municipalityId: 'huambo__caala',
+      tipoUnidade: 'ESQUADRA',
+      nome: '1ª Esquadra da Caála',
+    });
+    expect(esq1).toBe('HUA-CAA-ESQ01');
+
+    const esq2 = generateOrganicUnitCode({
+      provinceId: 'huambo',
+      municipalityId: 'huambo__caala',
+      tipoUnidade: 'ESQUADRA',
+      nome: '2ª Esquadra da Caála',
+      reservedCodes: new Set([esq1]),
+    });
+    expect(esq2).toBe('HUA-CAA-ESQ02');
+
+    const unitObj = {
+      id: 'u1',
+      nome: '1ª Esquadra da Caála',
+      codigo: 'ESQ-CAA-01',
+      unitCode: esq1,
+      provincia: 'Huambo',
+    };
+    expect(formatUnitOptionLabel(unitObj)).toBe('[HUA-CAA-ESQ01] — 1ª Esquadra da Caála');
+    expect(matchesUnitFilter(unitObj, 'hua-caa-esq01')).toBe(true);
+    expect(matchesUnitFilter(unitObj, 'caala')).toBe(true);
+    expect(matchesUnitFilter(unitObj, 'benguela')).toBe(false);
+  });
+
+  it('garante unicidade, imutabilidade após activação e migração idempotente no repositório', async () => {
+    const mockLocal = new Map<string, string>();
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: (k: string) => mockLocal.get(k) ?? null,
+          setItem: (k: string, v: string) => void mockLocal.set(k, v),
+          removeItem: (k: string) => void mockLocal.delete(k),
+          clear: () => void mockLocal.clear(),
+          key: (i: number) => Array.from(mockLocal.keys())[i] ?? null,
+          get length() {
+            return mockLocal.size;
+          },
+        },
+        sessionStorage: {
+          getItem: () => null,
+          setItem: () => undefined,
+          removeItem: () => undefined,
+          clear: () => undefined,
+        },
+      },
+      configurable: true,
+    });
+
+    try {
+      resetDevSandboxData();
+      const adminActor: ActorContext = {
+        uid: 'dev_admin_nac',
+        nome: 'Cmdt. Silveira Neto',
+        email: 'admin.nacional@sincra.dev',
+        role: 'ADMIN_NACIONAL',
+        rawRole: 'ADMIN_NACIONAL',
+        isLegacyCompat: false,
+        unidadeId: 'unit_cmd_nac',
+        scopeType: 'NATIONAL',
+        scopeMode: 'NATIONAL',
+        scopeUnitId: null,
+        provinceIds: [],
+      };
+
+      let unitsSnapshot: Unit[] = [];
+      const unsubUnits = devSandboxRepositories.units.subscribe(
+        {
+          role: 'ADMIN_NACIONAL',
+          unidadeId: 'unit_cmd_nac',
+          scopeType: 'NATIONAL',
+          scopeMode: 'NATIONAL',
+          scopeUnitId: null,
+          provinceIds: [],
+        },
+        {
+          onData: (rows) => {
+            unitsSnapshot = rows;
+          },
+          onError: () => undefined,
+        }
+      );
+
+      let auditSnapshot: AuditLog[] = [];
+      const unsubAudit = devSandboxRepositories.audit.subscribe(
+        {
+          role: 'ADMIN_NACIONAL',
+          unidadeId: 'unit_cmd_nac',
+          scopeType: 'NATIONAL',
+          scopeMode: 'NATIONAL',
+          scopeUnitId: null,
+          provinceIds: [],
+        },
+        {
+          onData: (rows) => {
+            auditSnapshot = rows;
+          },
+          onError: () => undefined,
+        }
+      );
+
+      // Rejeita colisão com unitCode já registado na Caála
+      await expect(
+        devSandboxRepositories.units.create(
+          {
+            nome: '2.ª Esquadra Duplicada',
+            codigo: 'ESQ-DUP',
+            unitCode: 'HUA-CAA-ESQ01',
+            provincia: 'Huambo',
+            provinceId: 'huambo',
+            tipoUnidade: 'ESQUADRA',
+            branchType: 'PNA',
+            municipalityId: 'huambo__caala',
+            communeId: null,
+            unidadeSuperiorId: 'unit_cmd_mun_caala',
+            coordenadas: null,
+            estado: 'Ativa',
+          },
+          adminActor
+        )
+      ).rejects.toThrow();
+
+      // Criação automática gera sequência HUA-CAA-ESQ02
+      const newUnitId = await devSandboxRepositories.units.create(
+        {
+          nome: '2.ª Esquadra da Caála',
+          codigo: 'ESQ-CAA-02',
+          provincia: 'Huambo',
+          provinceId: 'huambo',
+          tipoUnidade: 'ESQUADRA',
+          branchType: 'PNA',
+          municipalityId: 'huambo__caala',
+          communeId: null,
+          unidadeSuperiorId: 'unit_cmd_mun_caala',
+          coordenadas: null,
+          estado: 'Ativa',
+        },
+        adminActor
+      );
+
+      const created = unitsSnapshot.find((u) => u.id === newUnitId)!;
+      expect(created.unitCode).toBe('HUA-CAA-ESQ02');
+
+      // Tentativa de mutar unitCode em update falha (imutabilidade após activação)
+      await expect(
+        devSandboxRepositories.units.update(
+          {
+            id: created.id,
+            nome: created.nome,
+            codigo: created.codigo,
+            unitCode: 'HUA-CAA-ESQ99',
+            provincia: created.provincia,
+            provinceId: created.provinceId,
+            tipoUnidade: created.tipoUnidade,
+            branchType: created.branchType,
+            municipalityId: created.municipalityId,
+            communeId: created.communeId,
+            unidadeSuperiorId: created.unidadeSuperiorId,
+            coordenadas: created.coordenadas,
+            estado: created.estado,
+          },
+          adminActor
+        )
+      ).rejects.toThrow();
+
+      // Reorganização territorial preserva unitCode histórico intacto
+      await devSandboxRepositories.units.reparentUnitSubtree(
+        created.id,
+        'unit_cmd_mun_huambo',
+        adminActor
+      );
+      const afterReparent = unitsSnapshot.find((u) => u.id === created.id)!;
+      expect(afterReparent.municipalityId).toBe('huambo__huambo');
+      expect(afterReparent.unitCode).toBe('HUA-CAA-ESQ02');
+
+      // Migração idempotente: todas as unidades seed já têm unitCode -> 0 migradas;
+      // se simularmos um registo legado sem unitCode, atribui sem sobrescrever existentes.
+      const legacyUnit: Unit = {
+        ...created,
+        id: 'unit_legacy_nocode',
+        unitCode: undefined,
+        needsTerritorialMigration: true,
+      };
+      const firstRun = await devSandboxRepositories.units.migrateLegacyUnits(
+        [...unitsSnapshot, legacyUnit],
+        adminActor
+      );
+      // Como legacyUnit não está no store interno do sandbox, valida ao menos 0 alterações em registos já completos
+      expect(firstRun).toBe(0);
+      expect(auditSnapshot.some((l) => l.acao === 'UNIT_REPARENT')).toBe(true);
+
+      unsubUnits();
+      unsubAudit();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+      });
+    }
+  });
+
+  it('executa Lookup Táctico Offline restrito à jurisdição, protege NIP como PII e distingue ausência local de inexistência', async () => {
+    const units: Unit[] = [
+      {
+        id: 'unit_cmd_mun_caala',
+        nome: 'Comando Municipal da Caála',
+        codigo: 'CM-CAA-01',
+        unitCode: 'HUA-CAA-CMD01',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        branchType: 'DELEGACAO_MININT',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: 'unit_cmd_prov_hua',
+        ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+      {
+        id: 'unit_esq_1_caala',
+        nome: '1.ª Esquadra Policial da Caála',
+        codigo: 'ESQ-CAA-01',
+        unitCode: 'HUA-CAA-ESQ01',
+        provincia: 'Huambo',
+        provinceId: 'huambo',
+        tipoUnidade: 'ESQUADRA',
+        branchType: 'PNA',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        unidadeSuperiorId: 'unit_cmd_mun_caala',
+        ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala'],
+        jurisdictionCommandId: 'unit_cmd_mun_caala',
+        delegacaoMunicipalId: 'unit_cmd_mun_caala',
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+      {
+        id: 'unit_cmd_mun_talatona',
+        nome: 'Comando Municipal de Talatona',
+        codigo: 'CM-TAL-01',
+        unitCode: 'LDA-TAL-CMD01',
+        provincia: 'Luanda',
+        provinceId: 'luanda',
+        tipoUnidade: 'COMANDO_MUNICIPAL',
+        branchType: 'DELEGACAO_MININT',
+        municipalityId: 'luanda__talatona',
+        communeId: null,
+        unidadeSuperiorId: 'unit_cmd_prov_lda',
+        ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_lda'],
+        jurisdictionCommandId: null,
+        delegacaoMunicipalId: null,
+        coordenadas: null,
+        estado: 'Ativa',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+    ];
+
+    const assets: Asset[] = [
+      {
+        id: 'bem_caala_1',
+        numeroSerie: 'AKM-CAA-0091',
+        categoria: 'Armamento',
+        marca: 'Kalashnikov',
+        modelo: 'AKM-47',
+        dataAquisicao: '2025-01-01',
+        unidadeId: 'unit_esq_1_caala',
+        provinceId: 'huambo',
+        unidadeAncestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala', 'unit_esq_1_caala'],
+        responsavelAtualId: 'pers_caa_1',
+        responsavelAtualNome: 'Ref. Protegida',
+        piiProtected: true,
+        estado: 'Atribuído',
+        observacoes: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+      {
+        id: 'bem_tal_1',
+        numeroSerie: 'AKM-TAL-9999',
+        categoria: 'Armamento',
+        marca: 'Kalashnikov',
+        modelo: 'AKM-47',
+        dataAquisicao: '2025-01-01',
+        unidadeId: 'unit_cmd_mun_talatona',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit_cmd_nac', 'unit_cmd_prov_lda', 'unit_cmd_mun_talatona'],
+        responsavelAtualId: 'pers_tal_1',
+        responsavelAtualNome: 'Ref. Protegida',
+        piiProtected: true,
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+    ];
+
+    const personnel: Personnel[] = [
+      {
+        id: 'pers_caa_1',
+        nomeCompleto: 'Agente Civil Caála Confidencial',
+        numeroMatricula: 'PNA-44102',
+        cargo: 'Agente de Patrulha',
+        unidadeId: 'unit_esq_1_caala',
+        provinceId: 'huambo',
+        unidadeAncestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala', 'unit_esq_1_caala'],
+        estado: 'Ativo',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+      {
+        id: 'pers_tal_1',
+        nomeCompleto: 'Agente Talatona Fora Escopo',
+        numeroMatricula: 'PNA-88888',
+        cargo: 'Comandante',
+        unidadeId: 'unit_cmd_mun_talatona',
+        provinceId: 'luanda',
+        unidadeAncestorIds: ['unit_cmd_nac', 'unit_cmd_prov_lda', 'unit_cmd_mun_talatona'],
+        estado: 'Ativo',
+        createdAt: '2026-01-01T00:00:00Z',
+        updatedAt: '2026-01-01T00:00:00Z',
+        syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+      },
+    ];
+
+    const munActor: ActorContext = {
+      uid: 'admin-mun-caala',
+      nome: 'Subcom. Rosa',
+      email: 'caala@sincra.ao',
+      role: 'ADMIN_MUNICIPAL',
+      rawRole: 'ADMIN_MUNICIPAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_mun_caala',
+      scopeType: 'UNIT',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit_cmd_mun_caala',
+      provinceIds: ['huambo'],
+    };
+
+    const idx = await buildJurisdictionalLookupIndex({
+      actor: munActor,
+      units,
+      assets,
+      personnel,
+      canViewPii: true,
+    });
+
+    // Talatona é excluída do índice local da Caála
+    expect(idx.allowedUnitIds).toEqual(['unit_cmd_mun_caala', 'unit_esq_1_caala']);
+    expect(idx.assets.map((a) => a.numeroSerie)).toEqual(['AKM-CAA-0091']);
+    expect(idx.personnel.length).toBe(1);
+    expect(idx.personnel[0].nipMasked).toBe(maskNipValue('PNA-44102'));
+    expect(idx.personnel[0].nipTokenHash).toBe(await hashNipToken('pna-44102'));
+
+    const nowMs = Date.parse('2026-06-15T12:00:00Z');
+    const freshTs = '2026-06-15T10:00:00Z';
+
+    // Pesquisa por série encontra arma e armaria formatada [HUA-CAA-ESQ01]
+    const gunRes = await executeTacticalLookup(idx, 'AKM-CAA-0091', {
+      isOnline: false,
+      cacheSyncedAt: freshTs,
+      lastRevocationSyncAt: freshTs,
+      isRemoteUnit: false,
+      revocationConfig: { standardMaxAgeHours: 24, remoteMaxAgeHours: 72 },
+      nowMs,
+    });
+    expect(gunRes.resolutionStatus).toBe('FOUND');
+    expect(gunRes.assetMatches[0].armoryLabel).toBe('[HUA-CAA-ESQ01] — 1.ª Esquadra Policial da Caála');
+
+    // Pesquisa por NIP com permissão PII encontra via hash e nunca expõe nome civil
+    const nipRes = await executeTacticalLookup(idx, 'PNA-44102', {
+      isOnline: false,
+      cacheSyncedAt: freshTs,
+      lastRevocationSyncAt: freshTs,
+      isRemoteUnit: false,
+      revocationConfig: { standardMaxAgeHours: 24, remoteMaxAgeHours: 72 },
+      nowMs,
+    });
+    expect(nipRes.resolutionStatus).toBe('FOUND');
+    expect(nipRes.personnelMatches[0].nipMasked).toBe('******102');
+    expect(JSON.stringify(nipRes)).not.toContain('Agente Civil Caála Confidencial');
+
+    // Registo fora da jurisdição (Talatona) devolve NOT_FOUND_IN_LOCAL_CACHE (não afirma Inexistente)
+    const outsideRes = await executeTacticalLookup(idx, 'AKM-TAL-9999', {
+      isOnline: true,
+      cacheSyncedAt: freshTs,
+      lastRevocationSyncAt: freshTs,
+      isRemoteUnit: false,
+      revocationConfig: { standardMaxAgeHours: 24, remoteMaxAgeHours: 72 },
+      nowMs,
+    });
+    expect(outsideRes.resolutionStatus).toBe('NOT_FOUND_IN_LOCAL_CACHE');
+
+    // Auditor não indexa nem consulta NIP
+    const auditorActor: ActorContext = {
+      ...munActor,
+      uid: 'aud-nac',
+      role: 'AUDITOR_NACIONAL',
+      rawRole: 'AUDITOR_NACIONAL',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+    const audIdx = await buildJurisdictionalLookupIndex({
+      actor: auditorActor,
+      units,
+      assets,
+      personnel,
+      canViewPii: true,
+    });
+    expect(audIdx.canMatchNip).toBe(false);
+    expect(audIdx.personnel.length).toBe(0);
+
+    const audNipSearch = await executeTacticalLookup(audIdx, 'PNA-44102', {
+      isOnline: true,
+      cacheSyncedAt: freshTs,
+      lastRevocationSyncAt: freshTs,
+      isRemoteUnit: false,
+      revocationConfig: { standardMaxAgeHours: 24, remoteMaxAgeHours: 72 },
+      nowMs,
+    });
+    expect(audNipSearch.personnelMatches.length).toBe(0);
+    // Online + Nacional + cache/revogação frescas => Inexistente
+    expect(audNipSearch.resolutionStatus).toBe('NOT_EXISTENT');
+
+    // Com cache expirada em âmbito Nacional -> NOT_FOUND_IN_LOCAL_CACHE + flags expiradas
+    const staleSearch = await executeTacticalLookup(audIdx, 'DESCONHECIDO-000', {
+      isOnline: true,
+      cacheSyncedAt: '2026-06-10T00:00:00Z',
+      lastRevocationSyncAt: '2026-06-10T00:00:00Z',
+      isRemoteUnit: false,
+      revocationConfig: { standardMaxAgeHours: 24, remoteMaxAgeHours: 72 },
+      nowMs,
+    });
+    expect(staleSearch.cacheExpired).toBe(true);
+    expect(staleSearch.revocationStale).toBe(true);
+    expect(staleSearch.resolutionStatus).toBe('NOT_FOUND_IN_LOCAL_CACHE');
+  });
+
+  it('emite token vinculado ao unitCode com pré-vínculo ao Dicionário Central e regista TOKEN_CONSUME', async () => {
+    resetDevSandboxData();
+    const adminActor: ActorContext = {
+      uid: 'dev_admin_nac',
+      nome: 'Cmdt. Silveira Neto',
+      email: 'admin.nacional@sincra.dev',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+
+    let auditLogs: AuditLog[] = [];
+    const unsub = devSandboxRepositories.audit.subscribe(
+      {
+        role: 'ADMIN_NACIONAL',
+        unidadeId: 'unit_cmd_nac',
+        scopeType: 'NATIONAL',
+        scopeMode: 'NATIONAL',
+        scopeUnitId: null,
+        provinceIds: [],
+      },
+      {
+        onData: (rows) => {
+          auditLogs = rows;
+        },
+        onError: () => undefined,
+      }
+    );
+
+    const issued = await devSandboxRepositories.zeroTrust.issueActivationCode(
+      {
+        unidadeId: 'unit_esq_1_caala',
+        role: 'OPERADOR',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit_esq_1_caala',
+        provinceIds: ['huambo'],
+        targetLabel: 'Operador Armeiro Turno A',
+        expiresInHours: 24,
+        nomeCivil: 'Inspector Civil Antunes',
+        numeroNip: 'PNA-99210',
+        motivo: 'Provisionamento inicial da 1ª Esquadra da Caála',
+      },
+      adminActor
+    );
+
+    expect(issued.registryItem.unitCode).toBe('HUA-CAA-ESQ01');
+    expect(issued.registryItem.centralIdentityRef).toBeTruthy();
+
+    const preview = await devSandboxRepositories.zeroTrust.verifyActivationTokenByRaw(
+      issued.rawToken
+    );
+    expect(preview.unitCode).toBe('HUA-CAA-ESQ01');
+    expect(preview.centralIdentityRef).toBe(issued.registryItem.centralIdentityRef);
+
+    const activated = await devSandboxRepositories.zeroTrust.activateAccountWithToken({
+      rawToken: issued.rawToken,
+      nome: 'Agente Turno A',
+      email: 'turno.a@sincra.dev',
+      password: 'PasswordSegura2026!',
+    });
+    expect(activated.email).toBe('turno.a@sincra.dev');
+
+    expect(auditLogs.some((l) => l.acao === 'DIRECTORY_UPSERT')).toBe(true);
+    expect(auditLogs.some((l) => l.acao === 'TOKEN_ISSUE')).toBe(true);
+    expect(auditLogs.some((l) => l.acao === 'TOKEN_CONSUME')).toBe(true);
+
+    // Reutilização do mesmo token deve falhar
+    await expect(
+      devSandboxRepositories.zeroTrust.verifyActivationTokenByRaw(issued.rawToken)
+    ).rejects.toThrow();
+
+    unsub();
+  });
+});
+
+describe('SINCRA — UnitInlinePicker & Revelação Progressiva (UX Minimalista)', () => {
+  const sampleParent: Unit = {
+    id: 'unit_cmd_mun_caala',
+    nome: 'Comando Municipal da Caála',
+    codigo: 'CM-CAA-01',
+    unitCode: 'HUA-CAA-CMD01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'COMANDO_MUNICIPAL',
+    branchType: 'DELEGACAO_MININT',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'unit_cmd_prov_hua',
+    ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua'],
+    jurisdictionCommandId: null,
+    delegacaoMunicipalId: null,
+    coordenadas: { latitude: -12.8521, longitude: 15.5608, verification: 'VERIFIED' },
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: { syncStatus: 'Confirmado', fromCache: false, hasPendingWrites: false },
+  };
+
+  const sampleChild: Unit = {
+    id: 'unit_esq_1_caala',
+    nome: '1.ª Esquadra Policial da Caála',
+    codigo: 'ESQ-CAA-01',
+    unitCode: 'HUA-CAA-ESQ01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'ESQUADRA',
+    branchType: 'PNA',
+    municipalityId: 'huambo__caala',
+    communeId: null,
+    unidadeSuperiorId: 'unit_cmd_mun_caala',
+    ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala'],
+    jurisdictionCommandId: 'unit_cmd_mun_caala',
+    delegacaoMunicipalId: 'unit_cmd_mun_caala',
+    coordenadas: { latitude: -12.854, longitude: 15.562, verification: 'PROVISIONAL' },
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: { syncStatus: 'Pendente', fromCache: true, hasPendingWrites: true },
+  };
+
+  it('filtra opções por código orgânico e nome e resolve metadados autorizados do escopo', () => {
+    const units = [sampleParent, sampleChild];
+    const filteredByCode = filterUnitPickerOptions(units, 'HUA-CAA-ESQ01', {
+      value: 'ALL',
+      label: 'Todas Unidades',
+    });
+    expect(filteredByCode.map((o) => o.value)).toEqual(['unit_esq_1_caala']);
+
+    const filteredEmpty = filterUnitPickerOptions(units, 'Todas');
+    expect(filteredEmpty.length).toBe(0);
+
+    const filteredWithSentinel = filterUnitPickerOptions(units, 'Todas', {
+      value: 'ALL',
+      label: 'Todas Unidades',
+    });
+    expect(filteredWithSentinel.map((o) => o.value)).toEqual(['ALL']);
+
+    const refMap = new Map(units.map((u) => [u.id, u]));
+    const munMap = new Map([['huambo__caala', 'Caála']]);
+    const metaPending = buildUnitDetailsMetadata({
+      unit: sampleChild,
+      referenceUnitMap: refMap,
+      provinces: OFFICIAL_PROVINCES_SEED,
+      munMap,
+      isOnline: true,
+    });
+
+    expect(metaPending.provName).toBe('Huambo');
+    expect(metaPending.munName).toBe('Caála');
+    expect(metaPending.branchLabel).toContain('Polícia Nacional de Angola');
+    expect(metaPending.delegacaoLabel).toBe('[HUA-CAA-CMD01] — Comando Municipal da Caála');
+    expect(metaPending.wgs84Label).toContain('-12.85400, 15.56200');
+    expect(metaPending.syncStatus).toBe('Pendente');
+
+    expect(resolveUnitSyncDisplayStatus(sampleParent, true)).toBe('Sincronizado');
+    expect(resolveUnitSyncDisplayStatus(sampleParent, false)).toBe('Offline');
+    expect(resolveUnitSyncDisplayStatus(sampleChild, false)).toBe('Pendente');
+  });
+
+  it('reposiciona o Portal automaticamente dentro dos limites da viewport', () => {
+    // Próximo ao fundo do ecrã -> vira para cima ('top') e faz clamp horizontal
+    const flippedTop = computeFloatingBoxPosition({
+      anchor: { top: 680, bottom: 724, left: 950, right: 1020, width: 70 },
+      viewport: { width: 1024, height: 740 },
+      desiredWidth: 360,
+      measuredHeight: 260,
+      alignRight: true,
+    });
+    expect(flippedTop.placement).toBe('top');
+    expect(flippedTop.left + flippedTop.width).toBeLessThanOrEqual(1016);
+    expect(flippedTop.top).toBeGreaterThanOrEqual(8);
+
+    // Viewport mobile estreita (320px) -> adapta largura com margem de 8px
+    const narrowMobile = computeFloatingBoxPosition({
+      anchor: { top: 100, bottom: 144, left: 200, right: 310, width: 110 },
+      viewport: { width: 320, height: 640 },
+      desiredWidth: 360,
+      measuredHeight: 240,
+      alignRight: true,
+    });
+    expect(narrowMobile.placement).toBe('bottom');
+    expect(narrowMobile.left).toBe(8);
+    expect(narrowMobile.width).toBe(304);
+  });
+
+  it('renderiza UnitInlinePicker em linha única com alvo táctil >=44px e zero pills rounded-full', () => {
+    const html = renderToStaticMarkup(
+      createElement(UnitInlinePicker, {
+        value: 'unit_esq_1_caala',
+        onChange: () => undefined,
+        units: [sampleParent, sampleChild],
+        isOnline: true,
+      })
+    );
+
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('[HUA-CAA-ESQ01] — 1.ª Esquadra Policial da Caála');
+    expect(html).toContain('min-h-[44px]');
+    expect(html).toContain('Detalhes');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('rounded-full');
+  });
+
+  it('renderiza badges compactos herdados e secção + Detalhes recolhida em UnitFormModal', () => {
+    const munHtml = renderToStaticMarkup(
+      createElement(TerritorySelector, {
+        provinceId: 'huambo',
+        municipalityId: 'huambo__caala',
+        communeId: null,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED.filter((m) => m.provinceId === 'huambo'),
+        communes: [],
+        allowedProvinceIds: 'ALL',
+        lockProvince: true,
+        lockMunicipality: true,
+        compactInheritedBadges: true,
+        onChange: () => undefined,
+      })
+    );
+    expect(munHtml).toContain('Província (Herdado):');
+    expect(munHtml).toContain('Município (Herdado):');
+    expect(munHtml).not.toContain('<select');
+
+    const adminActor: ActorContext = {
+      uid: 'admin-nac',
+      nome: 'Admin Central',
+      email: 'central@sincra.ao',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+
+    const formHtml = renderToStaticMarkup(
+      createElement(UnitFormModal, {
+        open: true,
+        editing: null,
+        actor: adminActor,
+        units: [sampleParent, sampleChild],
+        provinces: OFFICIAL_PROVINCES_SEED,
+        municipalities: OFFICIAL_MUNICIPALITIES_SEED.filter((m) => m.provinceId === 'huambo'),
+        communes: [],
+        allowedProvinceIds: 'ALL',
+        defaultProvinceId: 'huambo',
+        onClose: () => undefined,
+        onSaved: () => undefined,
+        onError: () => undefined,
+      })
+    );
+    expect(formHtml).toContain('+ Detalhes');
+    expect(formHtml).toContain('aria-expanded="false"');
+    // Campos secundários recolhidos inicialmente
+    expect(formHtml).not.toContain('Georreferenciação GPS (Opcional — WGS84)');
+    expect(formHtml).not.toContain('rounded-full');
+  });
+});
+
+describe('SINCRA — Consolidação Módulo Início: Catálogo Resiliente, Rules e Pseudonimização no Estado', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+  const sampleUnit: Unit = {
+    id: 'unit_esq_1_caala',
+    nome: '1.ª Esquadra Policial da Caála',
+    codigo: 'ESQ-CAA-01',
+    unitCode: 'HUA-CAA-ESQ01',
+    provincia: 'Huambo',
+    provinceId: 'huambo',
+    tipoUnidade: 'ESQUADRA',
+    branchType: 'PNA',
+    municipalityId: 'huambo__caala',
+    communeId: 'huambo__caala__caala',
+    unidadeSuperiorId: 'unit_cmd_mun_caala',
+    ancestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala'],
+    jurisdictionCommandId: 'unit_cmd_mun_caala',
+    delegacaoMunicipalId: 'unit_cmd_mun_caala',
+    coordenadas: null,
+    estado: 'Ativa',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    syncMeta: CONFIRMED,
+  };
+
+  const samplePersonnel: Personnel[] = [
+    {
+      id: 'pers_alpha_01',
+      nomeCompleto: 'Comissário Mateus Tchivela',
+      numeroMatricula: 'NIP-88241-HUA',
+      cargo: 'Comandante de Esquadra',
+      unidadeId: 'unit_esq_1_caala',
+      provinceId: 'huambo',
+      unidadeAncestorIds: ['unit_cmd_nac', 'unit_cmd_prov_hua', 'unit_cmd_mun_caala', 'unit_esq_1_caala'],
+      estado: 'Ativo',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    },
+  ];
+
+  it('1. firestore.rules bloqueia utilizador com estado "Ativo" + status "SUSPENSO" (precedência de revogação)', () => {
+    expect(rulesText).toContain('function isRevokedOrInactiveStatus(val)');
+    expect(rulesText).toContain("'SUSPENSO'");
+    expect(rulesText).toContain('!isRevokedOrInactiveStatus(estadoVal)');
+    expect(rulesText).toContain('!isRevokedOrInactiveStatus(statusVal)');
+    expect(rulesText).toContain("(estadoVal == null || estadoVal == 'Ativo')");
+    expect(rulesText).toContain("(statusVal == null || statusVal == 'Ativo')");
+    expect(rulesText).toContain("p.get('revoked', false) != true");
+    expect(rulesText).toContain("p.get('suspended', false) != true");
+  });
+
+  it('2. firestore.rules exige emailVerified == true de forma uniforme (Opção A) no catálogo territorial e restringe escrita a ADMIN_NACIONAL', () => {
+    expect(rulesText).toContain('function isVerifiedEmail()');
+    expect(rulesText).toContain('request.auth.token.email_verified == true');
+    expect(rulesText).toContain('function isLegacyValidProfileP(p)');
+    expect(rulesText).toMatch(/function isActiveUser\(\)\s*\{\s*return isVerifiedActiveUser\(\);/);
+    expect(rulesText).toMatch(/function isVerifiedActiveUser\(\)\s*\{\s*let u = callerRes\(\);\s*return isVerifiedEmail\(\) && u != null && isActiveP\(u\.data\);/);
+    expect(rulesText).not.toContain('isVerifiedEmail() || isLegacyValidProfileP');
+    expect(rulesText).toMatch(/match \/provinces\/\{provinceId\}[\s\S]*allow get: if isValidId\(provinceId\) && isActiveUser\(\);\s*allow list: if isActiveUser\(\);/);
+    expect(rulesText).toMatch(/match \/municipalities\/\{munId\}[\s\S]*allow get: if isValidId\(munId\) && isActiveUser\(\);\s*allow list: if isActiveUser\(\);/);
+    expect(rulesText).toMatch(/match \/communes\/\{comId\}[\s\S]*allow get: if isValidId\(comId\) && isActiveUser\(\);\s*allow list: if isActiveUser\(\);/);
+    expect(rulesText).toMatch(/match \/communes\/\{comId\}[\s\S]*isNationalAdminAuth\(\)/);
+  });
+
+  it('3. Pesquisa sem canViewPii exibe apenas codinome operacional (OP-...) com zero nomes civis ou NIPs', () => {
+    const projected = samplePersonnel.map((p) =>
+      projectPersonnelForActor(p, 'OPERADOR', false)
+    );
+    const expectedCodename = getPersonnelOperationalCodename('pers_alpha_01');
+    expect(expectedCodename).toBe('OP-PHA_01');
+    expect(projected[0].nomeCompleto).toBe(expectedCodename);
+    expect(projected[0].numeroMatricula).toBe(REDACTED_ID);
+    expect(projected[0].cargo).toBe(REDACTED_ID);
+
+    // Mesmo que o componente receba lista bruta, canViewPii=false impede carregar PII no estado das opções
+    const optionsNoPii = buildResponsibleLookupOptions(samplePersonnel, [sampleUnit], false);
+    expect(optionsNoPii).toHaveLength(1);
+    expect(optionsNoPii[0].codename).toBe(expectedCodename);
+    expect(optionsNoPii[0].civilName).toBeUndefined();
+    expect(optionsNoPii[0].numeroMatricula).toBeUndefined();
+    expect(optionsNoPii[0].cargo).toBeUndefined();
+    expect(JSON.stringify(optionsNoPii)).not.toContain('Mateus Tchivela');
+    expect(JSON.stringify(optionsNoPii)).not.toContain('NIP-88241-HUA');
+    expect(JSON.stringify(optionsNoPii)).not.toContain('Comandante de Esquadra');
+
+    // Pesquisar por nome civil ou NIP sem canViewPii devolve vazio; pesquisar por OP-... encontra
+    expect(filterResponsibleLookupOptions(optionsNoPii, 'Mateus')).toHaveLength(0);
+    expect(filterResponsibleLookupOptions(optionsNoPii, 'NIP-88241')).toHaveLength(0);
+    expect(filterResponsibleLookupOptions(optionsNoPii, expectedCodename)).toHaveLength(1);
+
+    const htmlNoPii = renderToStaticMarkup(
+      createElement(TargetResponsiblePicker, {
+        value: '',
+        selectedPersonId: 'pers_alpha_01',
+        onChange: () => undefined,
+        personnel: samplePersonnel,
+        units: [sampleUnit],
+        canViewPii: false,
+        movementType: 'Atribuição',
+      })
+    );
+    expect(htmlNoPii).toContain('data-pii-mode="pseudonymized"');
+    expect(htmlNoPii).toContain(expectedCodename);
+    expect(htmlNoPii).not.toContain('Mateus Tchivela');
+    expect(htmlNoPii).not.toContain('NIP-88241-HUA');
+  });
+
+  it('4. Movimento persistido sem canViewPii tem zero PII (nomeCivil, cargo, NIP) no payload/estado e preserva separação semântica', async () => {
+    const resolvedNoPii = resolveTargetResponsiblePayload({
+      targetValue: getPersonnelOperationalCodename('pers_alpha_01'),
+      selectedPersonId: 'pers_alpha_01',
+      personnel: samplePersonnel,
+      units: [sampleUnit],
+      canViewPii: false,
+      movementType: 'Atribuição',
+    });
+    expect(resolvedNoPii.responsavelRecebedorId).toBe('pers_alpha_01');
+    expect(resolvedNoPii.responsavelRecebedorNome).toBe('OP-PHA_01');
+    expect(resolvedNoPii.responsavelRecebedorCargo).toBe('');
+
+    // Separação semântica: unitCode nunca é atribuído a responsavelRecebedorId
+    const unitCodeAttempt = resolveTargetResponsiblePayload({
+      targetValue: 'HUA-CAA-ESQ01',
+      selectedPersonId: 'HUA-CAA-ESQ01',
+      personnel: samplePersonnel,
+      units: [sampleUnit],
+      canViewPii: true,
+      movementType: 'Atribuição',
+    });
+    expect(unitCodeAttempt.responsavelRecebedorId).toBeNull();
+
+    // Fluxo persistido no repositório sem canViewPii (Nível 1 Contenção)
+    resetDevSandboxData();
+    const opActor: ActorContext = {
+      uid: 'dev_operador_esq1',
+      nome: 'Ag. 1.ª Classe Paulo Kiala',
+      email: 'operador.esq1@sincra.dev',
+      role: 'OPERADOR',
+      rawRole: 'OPERADOR',
+      isLegacyCompat: false,
+      unidadeId: 'unit_esq_1_caala',
+      scopeType: 'UNIT',
+      scopeMode: 'EXACT',
+      scopeUnitId: 'unit_esq_1_caala',
+      provinceIds: ['huambo'],
+    };
+    const strictLevel1Policy: SecurityPolicy[] = [
+      makePolicy({
+        id: 'unit_unit_esq_1_caala',
+        targetType: 'UNIT',
+        targetId: 'unit_esq_1_caala',
+        provinceId: 'huambo',
+        level: 2,
+        allowPiiView: false,
+      }),
+    ];
+
+    let capturedAssets: Asset[] = [];
+    const unsubAssets = devSandboxRepositories.inventory.subscribe(
+      {
+        role: opActor.role,
+        unidadeId: opActor.unidadeId,
+        scopeType: opActor.scopeType,
+        scopeMode: opActor.scopeMode,
+        scopeUnitId: opActor.scopeUnitId,
+        provinceIds: opActor.provinceIds,
+      },
+      {
+        onData: (rows) => {
+          capturedAssets = rows;
+        },
+        onError: () => undefined,
+      }
+    );
+    let capturedMovements: Movement[] = [];
+    const unsubMovs = devSandboxRepositories.movements.subscribe(
+      {
+        role: opActor.role,
+        unidadeId: opActor.unidadeId,
+        scopeType: opActor.scopeType,
+        scopeMode: opActor.scopeMode,
+        scopeUnitId: opActor.scopeUnitId,
+        provinceIds: opActor.provinceIds,
+      },
+      {
+        onData: (rows) => {
+          capturedMovements = rows;
+        },
+        onError: () => undefined,
+      }
+    );
+    let capturedPii: PiiRecord[] = [];
+    const unsubPii = devSandboxRepositories.pii.subscribe(
+      {
+        role: opActor.role,
+        unidadeId: opActor.unidadeId,
+        scopeType: opActor.scopeType,
+        scopeMode: opActor.scopeMode,
+        scopeUnitId: opActor.scopeUnitId,
+        provinceIds: opActor.provinceIds,
+      },
+      {
+        onData: (rows) => {
+          capturedPii = rows;
+        },
+        onError: () => undefined,
+      }
+    );
+
+    const targetAsset = capturedAssets[0];
+    const movId = await devSandboxRepositories.movements.registerMovement(
+      {
+        tipo: 'Manutenção',
+        bemId: targetAsset.id,
+        unidadeDestinoId: targetAsset.unidadeId,
+        responsavelRecebedorId: 'pers_1',
+        responsavelRecebedorNome: 'Chefe de Esquadra Joaquim Sambambi',
+        responsavelRecebedorCargo: 'Comandante de Esquadra',
+        docReferencia: 'GUIA-MAN-01',
+        observacoes: 'Sem PII',
+      },
+      targetAsset,
+      opActor,
+      true,
+      sampleUnit,
+      sampleUnit,
+      strictLevel1Policy
+    );
+
+    const savedMovement = capturedMovements.find((m) => m.id === movId);
+    const savedPii = capturedPii.find((p) => p.entityId === movId);
+    expect(savedMovement).toBeTruthy();
+    expect(savedMovement?.responsavelRecebedorCargo).toBe('');
+    expect(JSON.stringify(savedMovement)).not.toContain('Joaquim Sambambi');
+    expect(JSON.stringify(savedMovement)).not.toContain('Comandante de Esquadra');
+    expect(JSON.stringify(savedMovement)).not.toContain('PNA-44102');
+    expect(savedPii?.responsavelNome).toBe('OP-PERS_1');
+    expect(savedPii?.responsavelCargo).toBe('');
+    expect(savedPii?.registadoPorNome).toBe(getPersonnelOperationalCodename(opActor.uid));
+    expect(JSON.stringify(savedPii)).not.toContain('Joaquim Sambambi');
+    expect(JSON.stringify(savedPii)).not.toContain('Paulo Kiala');
+
+    // DashboardPage renderiza UnitInlinePicker em Transferência e TargetResponsiblePicker pseudonimizado em Atribuição
+    const dashTransferHtml = renderToStaticMarkup(
+      createElement(DashboardPage, {
+        actor: opActor,
+        assets: capturedAssets,
+        movements: capturedMovements,
+        units: [sampleUnit],
+        personnel: samplePersonnel.map((p) => projectPersonnelForActor(p, opActor.role, false)),
+        securityPolicies: strictLevel1Policy,
+        capabilities: evaluateEffectiveCapabilities(opActor, sampleUnit, strictLevel1Policy),
+        isOnline: true,
+        onError: () => undefined,
+      })
+    );
+    expect(dashTransferHtml).toContain('data-pii-mode="pseudonymized"');
+    expect(dashTransferHtml).not.toContain('Mateus Tchivela');
+    expect(dashTransferHtml).not.toContain('NIP-88241-HUA');
+
+    unsubAssets();
+    unsubMovs();
+    unsubPii();
+  });
+
+  it('5. Catálogo territorial distingue remoto, fallback local (vazio), desactualizado, erro 403 e offline sem mascarar 403 como offline', () => {
+    // 5a. Remoto vazio online -> fallback_local usando seeds oficiais
+    const emptyFallback = resolveCatalogResourceState({
+      remoteItems: [],
+      seedItems: OFFICIAL_COMMUNES_SEED,
+      isOnline: true,
+      error: null,
+      expectedVersion: TERRITORIAL_SEED_VERSION,
+    });
+    expect(emptyFallback.status.state).toBe('local_fallback');
+    expect(emptyFallback.status.syncCode).toBe('LOCAL_FALLBACK');
+    expect(emptyFallback.status.usingFallbackSeed).toBe(true);
+    expect(emptyFallback.items.length).toBe(OFFICIAL_COMMUNES_SEED.length);
+
+    // 5b. Offline -> offline com fallback se vazio
+    const offlineEmpty = resolveCatalogResourceState({
+      remoteItems: [],
+      seedItems: OFFICIAL_MUNICIPALITIES_SEED,
+      isOnline: false,
+      error: new Error('unavailable: client is offline'),
+      expectedVersion: TERRITORIAL_SEED_VERSION,
+    });
+    expect(offlineEmpty.status.state).toBe('offline');
+    expect(offlineEmpty.status.syncCode).toBe('CONNECTIVITY_ERROR');
+    expect(offlineEmpty.items.length).toBe(OFFICIAL_MUNICIPALITIES_SEED.length);
+
+    // 5c. Erro 403 / permission-denied NUNCA é mascarado como offline (mesmo quando isOnline=false)
+    const permErr = new Error(
+      '{"error":"Missing or insufficient permissions (permission-denied)","operationType":"list","path":"communes"}'
+    );
+    expect(isPermissionDeniedError(permErr)).toBe(true);
+    expect(isOfflineOrUnavailableError(permErr)).toBe(false);
+
+    const permDenied = resolveCatalogResourceState({
+      remoteItems: [],
+      seedItems: OFFICIAL_COMMUNES_SEED,
+      isOnline: false,
+      error: permErr,
+      expectedVersion: TERRITORIAL_SEED_VERSION,
+    });
+    expect(permDenied.status.state).toBe('permission_error');
+    expect(permDenied.status.syncCode).toBe('AUTHORIZATION_ERROR');
+    expect(permDenied.status.errorMessage).toBeTruthy();
+
+    // 5d. Remoto desactualizado (fromCache ou versão divergente) -> stale / LOCAL_FALLBACK
+    const staleByVersion = resolveCatalogResourceState({
+      remoteItems: [
+        {
+          ...OFFICIAL_PROVINCES_SEED[0],
+          versao: '2024.01.0',
+          syncMeta: CONFIRMED,
+        },
+      ],
+      seedItems: OFFICIAL_PROVINCES_SEED,
+      isOnline: true,
+      error: null,
+      expectedVersion: TERRITORIAL_SEED_VERSION,
+    });
+    expect(staleByVersion.status.state).toBe('stale');
+    expect(staleByVersion.status.syncCode).toBe('LOCAL_FALLBACK');
+
+    // 5e. Remoto fresco e confirmado -> remote / REMOTE_SYNCED
+    const freshRemote = resolveCatalogResourceState({
+      remoteItems: [
+        {
+          ...OFFICIAL_PROVINCES_SEED[0],
+          versao: TERRITORIAL_SEED_VERSION,
+          syncMeta: CONFIRMED,
+        },
+      ],
+      seedItems: OFFICIAL_PROVINCES_SEED,
+      isOnline: true,
+      error: null,
+      expectedVersion: TERRITORIAL_SEED_VERSION,
+    });
+    expect(freshRemote.status.state).toBe('remote');
+    expect(freshRemote.status.syncCode).toBe('REMOTE_SYNCED');
+
+    const telemetry = buildTerritorialCatalogTelemetry({
+      provinces: freshRemote.status,
+      municipalities: emptyFallback.status,
+      communes: permDenied.status,
+    });
+    expect(telemetry.overallState).toBe('permission_error');
+    expect(telemetry.overallSyncCode).toBe('AUTHORIZATION_ERROR');
+  });
+});
+
+describe('SINCRA — Consolidação Transversal de Identidade & Pseudonimização (Movimentações, Inventário e Equipa)', () => {
+  it('Movimentações e Inventário: canViewPii=false bloqueia nomes civis/NIPs na UI, pickers e persistência dos repositórios', async () => {
+    resetDevSandboxData();
+
+    const adminProvActor: ActorContext = {
+      uid: 'dev_admin_prov_hua',
+      nome: 'Comissário Provincial Civil Real',
+      email: 'admin.hua@sincra.dev',
+      role: 'ADMIN_PROVINCIAL',
+      rawRole: 'ADMIN_PROVINCIAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_prov_huambo',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit_cmd_prov_huambo',
+      provinceIds: ['huambo'],
+    };
+
+    const strictUnit: Unit = {
+      id: 'unit_esq_1_caala',
+      nome: '1.ª Esquadra da Caála',
+      codigo: 'ESQ1-CAA',
+      unitCode: 'HUA-CAA-ESQ01',
+      provincia: 'Huambo',
+      provinceId: 'huambo',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'huambo__caala',
+      communeId: null,
+      unidadeSuperiorId: 'unit_cmd_mun_caala',
+      ancestorIds: ['unit_cmd_prov_huambo', 'unit_cmd_mun_caala'],
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const hiddenPolicies: SecurityPolicy[] = [
+      makePolicy({
+        id: 'prov_huambo',
+        targetType: 'PROVINCE',
+        targetId: 'huambo',
+        provinceId: 'huambo',
+        level: 3,
+        allowCrossUnitTransfers: true,
+        allowPiiView: false,
+      }),
+    ];
+
+    const capsNoPii = evaluateEffectiveCapabilities(adminProvActor, strictUnit, hiddenPolicies);
+    expect(capsNoPii.canViewPii).toBe(false);
+
+    const sensitivePersonnel: Personnel[] = [
+      {
+        id: 'pers_sigilo_09',
+        nomeCompleto: 'Subinspector Eugénio Chipopa',
+        numeroMatricula: 'NIP-99402-HUA',
+        cargo: 'Comandante de Pelotão',
+        unidadeId: strictUnit.id,
+        provinceId: 'huambo',
+        estado: 'Ativo',
+        createdAt: '2026-04-01T00:00:00Z',
+        updatedAt: '2026-04-01T00:00:00Z',
+        syncMeta: CONFIRMED,
+      },
+    ];
+    const projectedPersonnel = sensitivePersonnel.map((p) =>
+      projectPersonnelForActor(p, adminProvActor.role, capsNoPii.canViewPii)
+    );
+
+    let capturedAssets: Asset[] = [];
+    let capturedPii: PiiRecord[] = [];
+    let capturedLogs: AuditLog[] = [];
+    const scope = {
+      role: adminProvActor.role,
+      unidadeId: adminProvActor.unidadeId,
+      scopeType: adminProvActor.scopeType,
+      scopeMode: adminProvActor.scopeMode,
+      scopeUnitId: adminProvActor.scopeUnitId,
+      provinceIds: adminProvActor.provinceIds,
+    };
+    const unsubAssets = devSandboxRepositories.inventory.subscribe(scope, {
+      onData: (rows) => {
+        capturedAssets = rows;
+      },
+      onError: () => undefined,
+    });
+    const unsubPii = devSandboxRepositories.pii.subscribe(scope, {
+      onData: (rows) => {
+        capturedPii = rows;
+      },
+      onError: () => undefined,
+    });
+    const unsubLogs = devSandboxRepositories.audit.subscribe(scope, {
+      onData: (rows) => {
+        capturedLogs = rows;
+      },
+      onError: () => undefined,
+    });
+
+    // Criação e edição em inventário com canViewPii: false nunca persiste nome civil
+    const createdBemId = await devSandboxRepositories.inventory.create(
+      {
+        numeroSerie: 'AKM-PII-001',
+        categoria: 'Armamento',
+        marca: 'Kalashnikov',
+        modelo: 'AKM-47',
+        dataAquisicao: '2026-04-05',
+        unidadeId: strictUnit.id,
+        responsavelAtualId: 'pers_sigilo_09',
+        responsavelAtualNome: 'Subinspector Eugénio Chipopa',
+        estado: 'Atribuído',
+        observacoes: 'Teste sigilo inventário',
+      },
+      adminProvActor,
+      strictUnit,
+      { canViewPii: false }
+    );
+
+    const createdAsset = capturedAssets.find((a) => a.id === createdBemId);
+    const createdPii = capturedPii.find((p) => p.entityId === createdBemId);
+    expect(createdAsset).toBeTruthy();
+    expect(createdAsset?.responsavelAtualId).toBe('pers_sigilo_09');
+    expect(createdPii?.responsavelNome).toBe(getPersonnelOperationalCodename('pers_sigilo_09'));
+    expect(JSON.stringify(createdAsset)).not.toContain('Eugénio Chipopa');
+    expect(JSON.stringify(createdPii)).not.toContain('Eugénio Chipopa');
+
+    // Actualização em inventário com canViewPii: false também bloqueia PII nominal e actorNome civil
+    await devSandboxRepositories.inventory.update(
+      {
+        id: createdBemId,
+        numeroSerie: 'AKM-PII-001',
+        categoria: 'Armamento',
+        marca: 'Kalashnikov',
+        modelo: 'AKM-47',
+        dataAquisicao: '2026-04-05',
+        unidadeId: strictUnit.id,
+        responsavelAtualId: 'pers_sigilo_09',
+        responsavelAtualNome: 'Subinspector Eugénio Chipopa',
+        estado: 'Em Manutenção',
+        observacoes: 'Revisão oficina',
+      },
+      adminProvActor,
+      strictUnit,
+      { canViewPii: false }
+    );
+    const updatedPii = capturedPii.find((p) => p.entityId === createdBemId);
+    const latestAudit = capturedLogs[0];
+    const latestAuditPii = capturedPii.find((p) => p.entityId === latestAudit?.id);
+    expect(updatedPii?.responsavelNome).toBe('OP-ILO_09');
+    expect(latestAuditPii?.actorNome).toBe(getPersonnelOperationalCodename(adminProvActor.uid));
+    expect(JSON.stringify(latestAuditPii)).not.toContain('Comissário Provincial Civil Real');
+
+    // Gestão nominal em personnelRepository é bloqueada quando canViewPii === false
+    await expect(
+      devSandboxRepositories.personnel.create(
+        {
+          nomeCompleto: 'Agente Bloqueado',
+          numeroMatricula: 'NIP-0001',
+          cargo: 'Agente',
+          unidadeId: strictUnit.id,
+          estado: 'Ativo',
+        },
+        adminProvActor,
+        strictUnit,
+        { canViewPii: false }
+      )
+    ).rejects.toThrow();
+
+    // Renderização estática de MovementsPage e InventoryPage sem fuga de PII
+    const movSample: Movement[] = [
+      {
+        id: 'mov-sig-1',
+        tipo: 'Atribuição',
+        dataHora: '2026-04-06T09:00:00Z',
+        bemId: createdBemId,
+        bemNumeroSerie: 'AKM-PII-001',
+        unidadeOrigemId: strictUnit.id,
+        unidadeDestinoId: strictUnit.id,
+        responsavelRecebedorId: null,
+        responsavelRecebedorNome: REDACTED_NAME,
+        responsavelRecebedorCargo: REDACTED_ID,
+        registadoPorUid: adminProvActor.uid,
+        registadoPorNome: REDACTED_NAME,
+        docReferencia: 'GUIA-SIG-01',
+        observacoes: '',
+        estadoBemResultante: 'Atribuído',
+        createdAt: '2026-04-06T09:00:00Z',
+        syncMeta: CONFIRMED,
+      },
+    ];
+    const movementsHtml = renderToStaticMarkup(
+      createElement(MovementsPage, {
+        actor: adminProvActor,
+        movements: movSample,
+        assets: capturedAssets,
+        units: [strictUnit],
+        personnel: projectedPersonnel,
+        securityPolicies: hiddenPolicies,
+        capabilities: capsNoPii,
+        isOnline: true,
+        onError: () => undefined,
+      })
+    );
+    expect(movementsHtml).not.toContain('Eugénio Chipopa');
+    expect(movementsHtml).not.toContain('NIP-99402-HUA');
+
+    const inventoryHtml = renderToStaticMarkup(
+      createElement(InventoryPage, {
+        actor: adminProvActor,
+        assets: [
+          {
+            ...createdAsset!,
+            responsavelAtualNome: 'Subinspector Eugénio Chipopa',
+          },
+        ],
+        units: [strictUnit],
+        personnel: projectedPersonnel,
+        capabilities: capsNoPii,
+        isOnline: true,
+        onError: () => undefined,
+      })
+    );
+    expect(inventoryHtml).toContain(REDACTED_NAME);
+    expect(inventoryHtml).not.toContain('Eugénio Chipopa');
+    expect(inventoryHtml).not.toContain('NIP-99402-HUA');
+
+    // Garante uso de TargetResponsiblePicker em MovementsPage e InventoryPage
+    const movPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/MovementsPage.tsx'), 'utf8');
+    const invPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/InventoryPage.tsx'), 'utf8');
+    expect(movPageSrc).toContain('TargetResponsiblePicker');
+    expect(movPageSrc).toContain('UnitInlinePicker');
+    expect(invPageSrc).toContain('TargetResponsiblePicker');
+    expect(invPageSrc).toContain('UnitInlinePicker');
+
+    unsubAssets();
+    unsubPii();
+    unsubLogs();
+  });
+
+  it('Equipa/Provisionamento: canViewPii=false pseudonimiza utilizadores, preserva nome armazenado e isola /central_identity_directory', async () => {
+    resetDevSandboxData();
+
+    const adminProvActor: ActorContext = {
+      uid: 'dev_admin_prov_hua',
+      nome: 'Comissário Provincial Civil Real',
+      email: 'admin.hua@sincra.dev',
+      role: 'ADMIN_PROVINCIAL',
+      rawRole: 'ADMIN_PROVINCIAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_prov_huambo',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit_cmd_prov_huambo',
+      provinceIds: ['huambo'],
+    };
+
+    const rawTargetUser: AppUser = {
+      uid: 'usr_real_007',
+      nome: 'Agente Civil Confidencial',
+      email: 'confidencial@sincra.ao',
+      role: 'OPERADOR',
+      unidadeId: 'unit_esq_1_caala',
+      scopeType: 'UNIT',
+      scopeMode: 'EXACT',
+      scopeUnitId: 'unit_esq_1_caala',
+      provinceIds: ['huambo'],
+      status: 'Ativo',
+      estado: 'Ativo',
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const maskedUser = projectUserForActor(rawTargetUser, 'ADMIN_PROVINCIAL', false);
+    expect(maskedUser.nome).toBe(getPersonnelOperationalCodename(rawTargetUser.uid));
+    expect(maskedUser.email).toBe(REDACTED_ID);
+
+    const strictUnit: Unit = {
+      id: 'unit_esq_1_caala',
+      nome: '1.ª Esquadra da Caála',
+      codigo: 'ESQ1-CAA',
+      unitCode: 'HUA-CAA-ESQ01',
+      provincia: 'Huambo',
+      provinceId: 'huambo',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'huambo__caala',
+      communeId: null,
+      unidadeSuperiorId: 'unit_cmd_mun_caala',
+      ancestorIds: ['unit_cmd_prov_huambo', 'unit_cmd_mun_caala'],
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const capsNoPii = evaluateEffectiveCapabilities(adminProvActor, strictUnit, [
+      makePolicy({
+        id: 'prov_huambo',
+        targetType: 'PROVINCE',
+        targetId: 'huambo',
+        provinceId: 'huambo',
+        level: 2,
+        allowPiiView: false,
+      }),
+    ]);
+    expect(capsNoPii.canViewPii).toBe(false);
+
+    // UsersPage operacional com canViewPii=false oculta nome civil e email e nunca expõe /central_identity_directory
+    const usersHtml = renderToStaticMarkup(
+      createElement(UsersPage, {
+        actor: adminProvActor,
+        users: [rawTargetUser],
+        units: [strictUnit],
+        capabilities: capsNoPii,
+        isOnline: true,
+        onError: () => undefined,
+      })
+    );
+    expect(usersHtml).toContain(getPersonnelOperationalCodename(rawTargetUser.uid));
+    expect(usersHtml).not.toContain('Agente Civil Confidencial');
+    expect(usersHtml).not.toContain('confidencial@sincra.ao');
+    expect(usersHtml).not.toContain('/central_identity_directory');
+
+    // Repositório users bloqueia provisionamento nominal quando canViewPii === false
+    await expect(
+      devSandboxRepositories.users.provisionUser(
+        {
+          nome: 'Novo Civil',
+          email: 'novo@sincra.ao',
+          password: 'Password123!',
+          role: 'OPERADOR',
+          unidadeId: strictUnit.id,
+          scopeType: 'UNIT',
+          scopeMode: 'EXACT',
+          scopeUnitId: strictUnit.id,
+          provinceIds: ['huambo'],
+          estado: 'Ativo',
+        },
+        adminProvActor,
+        { canViewPii: false }
+      )
+    ).rejects.toThrow();
+
+    // updateUser com canViewPii=false preserva nome civil armazenado sem vazar PII na auditoria
+    let capturedUsers: AppUser[] = [];
+    let capturedLogs: AuditLog[] = [];
+    const scope = {
+      role: adminProvActor.role,
+      unidadeId: adminProvActor.unidadeId,
+      scopeType: adminProvActor.scopeType,
+      scopeMode: adminProvActor.scopeMode,
+      scopeUnitId: adminProvActor.scopeUnitId,
+      provinceIds: adminProvActor.provinceIds,
+    };
+    const unsubUsers = devSandboxRepositories.users.subscribeScoped(scope, {
+      onData: (rows) => {
+        capturedUsers = rows;
+      },
+      onError: () => undefined,
+    });
+    const unsubLogs = devSandboxRepositories.audit.subscribe(scope, {
+      onData: (rows) => {
+        capturedLogs = rows;
+      },
+      onError: () => undefined,
+    });
+
+    const targetDevUser = capturedUsers.find((u) => u.uid === 'dev_operador_esq1');
+    expect(targetDevUser).toBeTruthy();
+    const originalStoredNome = targetDevUser!.nome;
+
+    await devSandboxRepositories.users.updateUser(
+      {
+        uid: targetDevUser!.uid,
+        nome: getPersonnelOperationalCodename(targetDevUser!.uid),
+        role: 'OPERADOR',
+        unidadeId: targetDevUser!.unidadeId,
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: targetDevUser!.unidadeId,
+        provinceIds: ['huambo'],
+        estado: 'Bloqueado',
+      },
+      adminProvActor,
+      { canViewPii: false }
+    );
+
+    const updatedDevUser = capturedUsers.find((u) => u.uid === targetDevUser!.uid);
+    expect(updatedDevUser?.estado).toBe('Bloqueado');
+    expect(updatedDevUser?.nome).toBe(originalStoredNome);
+    const updateAudit = capturedLogs[0];
+    expect(updateAudit?.acao).toBe('USER_UPDATE');
+    expect(updateAudit?.resumo).toContain(getPersonnelOperationalCodename(targetDevUser!.uid));
+    expect(updateAudit?.resumo).not.toContain(originalStoredNome);
+
+    // Dicionário Central (/central_identity_directory) rejeita actores fora de ADMIN_NACIONAL NATIONAL
+    await expect(
+      devSandboxRepositories.zeroTrust.lookupCentralIdentity(
+        'dev_operador_esq1',
+        'Auditoria operacional sem permissão',
+        adminProvActor
+      )
+    ).rejects.toThrow();
+
+    unsubUsers();
+    unsubLogs();
+  });
+});
+
+describe('SINCRA — Estabilização Listeners/Rules, isProfileActiveForRules e Catálogo Local', () => {
+  it('alinha isProfileActiveForRules com isActiveP das Firestore Rules', () => {
+    expect(isProfileActiveForRules({ estado: 'Ativo', status: 'Ativo' })).toBe(true);
+    expect(isProfileActiveForRules({ estado: 'Ativo', rawEstado: 'Ativo', rawStatus: null })).toBe(true);
+    expect(
+      isProfileActiveForRules({ estado: 'Ativo', rawEstado: 'Ativo', rawStatus: 'SUSPENSO' })
+    ).toBe(false);
+    expect(isProfileActiveForRules({ estado: 'Ativo', rawEstado: null, rawStatus: null })).toBe(false);
+    expect(isProfileActiveForRules({ estado: 'Ativo', revoked: true })).toBe(false);
+    expect(isProfileActiveForRules({ estado: 'Ativo', active: false })).toBe(false);
+  });
+
+  it('impede subscrição de /users para Administrador legado EXACT e permite para âmbitos válidos', () => {
+    expect(
+      canReadUsersScope({ role: 'ADMIN_MUNICIPAL', rawRole: 'Administrador', scopeMode: 'EXACT' })
+    ).toBe(false);
+    expect(
+      canReadUsersScope({ role: 'ADMIN_PROVINCIAL', rawRole: 'Administrador', scopeMode: 'SUBTREE' })
+    ).toBe(true);
+    expect(
+      canReadUsersScope({ role: 'ADMIN_NACIONAL', rawRole: 'ADMIN_NACIONAL', scopeMode: 'NATIONAL' })
+    ).toBe(true);
+    expect(
+      canReadUsersScope({ role: 'OPERADOR', rawRole: 'OPERADOR', scopeMode: 'EXACT' })
+    ).toBe(false);
+  });
+
+  it('não faz log incondicional em handleFirestoreError e deduplica erros repetidos com logFirestoreErrorOnce', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() =>
+        handleFirestoreError(new Error('permission-denied'), OperationType.LIST, 'security_policies', null)
+      ).toThrow();
+      expect(errSpy).not.toHaveBeenCalled();
+
+      const wrapped = new Error(
+        JSON.stringify({
+          error: 'Missing or insufficient permissions (dedup-test)',
+          operationType: 'list',
+          path: 'security_policies',
+        })
+      );
+      logFirestoreErrorOnce(wrapped);
+      logFirestoreErrorOnce(wrapped);
+      logFirestoreErrorOnce(wrapped);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('exibe indicador discreto Catálogo Local em LOCAL_FALLBACK e no fallback silencioso de municipalities/communes sem banner vermelho bloqueante', () => {
+    const actor = makeActor({});
+    const caps = evaluateEffectiveCapabilities(actor, SAMPLE_UNITS[0], []);
+
+    const makeTelemetry = (overallSyncCode: 'REMOTE_SYNCED' | 'LOCAL_FALLBACK' | 'AUTHORIZATION_ERROR' | 'CONNECTIVITY_ERROR') => {
+      const base = resolveCatalogResourceState({
+        remoteItems:
+          overallSyncCode === 'REMOTE_SYNCED'
+            ? [{ ...OFFICIAL_PROVINCES_SEED[0], versao: TERRITORIAL_SEED_VERSION, syncMeta: CONFIRMED }]
+            : [],
+        seedItems: OFFICIAL_PROVINCES_SEED,
+        isOnline: overallSyncCode !== 'CONNECTIVITY_ERROR',
+        error:
+          overallSyncCode === 'AUTHORIZATION_ERROR'
+            ? new Error('permission-denied')
+            : overallSyncCode === 'CONNECTIVITY_ERROR'
+              ? new Error('unavailable: client is offline')
+              : null,
+        expectedVersion: TERRITORIAL_SEED_VERSION,
+      });
+      return buildTerritorialCatalogTelemetry({
+        provinces: base.status,
+        municipalities: base.status,
+        communes: base.status,
+      });
+    };
+
+    const localShell = renderToStaticMarkup(
+      createElement(AppShell, {
+        activeRoute: 'dashboard',
+        onNavigate: () => {},
+        actor,
+        unitName: 'CG-01',
+        capabilities: caps,
+        openIncidentsCount: 0,
+        networkSyncState: 'Online',
+        catalogStatus: makeTelemetry('LOCAL_FALLBACK'),
+        pendingWritesCount: 0,
+        syncError: null,
+        onDismissError: () => {},
+        onRequestCentralAccess: () => {},
+        onReportIncident: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+    expect(localShell).toContain('Catálogo Local');
+
+    const remoteCentral = renderToStaticMarkup(
+      createElement(CentralAdminShell, {
+        activeRoute: 'command',
+        onNavigate: () => {},
+        actor,
+        networkSyncState: 'Online',
+        catalogStatus: makeTelemetry('REMOTE_SYNCED'),
+        pendingWritesCount: 0,
+        lockdownCount: 0,
+        openIncidentsCount: 0,
+        syncError: null,
+        onDismissError: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+    expect(remoteCentral).not.toContain('Catálogo Local');
+
+    const authFallbackTelemetry = makeTelemetry('AUTHORIZATION_ERROR');
+    expect(authFallbackTelemetry.usingLocalFallback).toBe(true);
+    expect(authFallbackTelemetry.technicalErrorCode).toBe('AUTHORIZATION_ERROR');
+
+    const authFallbackShell = renderToStaticMarkup(
+      createElement(AppShell, {
+        activeRoute: 'dashboard',
+        onNavigate: () => {},
+        actor,
+        unitName: 'CG-01',
+        capabilities: caps,
+        openIncidentsCount: 0,
+        networkSyncState: 'Online',
+        catalogStatus: authFallbackTelemetry,
+        pendingWritesCount: 0,
+        syncError: null,
+        onDismissError: () => {},
+        onRequestCentralAccess: () => {},
+        onReportIncident: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+    expect(authFallbackShell).toContain('Catálogo Local');
+    expect(authFallbackShell).not.toContain('role="alert"');
+
+    const connFallbackTelemetry = makeTelemetry('CONNECTIVITY_ERROR');
+    expect(connFallbackTelemetry.usingLocalFallback).toBe(true);
+    expect(connFallbackTelemetry.technicalErrorCode).toBe('CONNECTIVITY_ERROR');
+  });
+
+  it('useSincraData ativa fallback silencioso em municipalities/communes sem banner vermelho e sem retry loop', () => {
+    const useSincraDataSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/hooks/useSincraData.ts'),
+      'utf8'
+    );
+    expect(useSincraDataSource).toContain('catalogFallbackLockedRef');
+    expect(useSincraDataSource).toContain("if (key === 'municipalities' || key === 'communes')");
+    expect(useSincraDataSource).toContain('logFirestoreErrorOnce(err)');
+  });
+
+  it('DashboardPage expõe atalho minimalista Verificar Porte / NIP em mobile acima da grelha 2x2 de KPIs e QuickVerifyModal abre consulta offline', () => {
+    const actor = makeActor({});
+    const caps = evaluateEffectiveCapabilities(actor, SAMPLE_UNITS[0], []);
+    const dashHtml = renderToStaticMarkup(
+      createElement(DashboardPage, {
+        actor,
+        assets: [],
+        movements: [],
+        units: SAMPLE_UNITS,
+        personnel: [],
+        securityPolicies: [],
+        capabilities: caps,
+        isOnline: false,
+        onError: () => {},
+      })
+    );
+
+    const shortcutIdx = dashHtml.indexOf('Verificar Porte / NIP');
+    const kpiIdx = dashHtml.indexOf('grid-cols-2 lg:grid-cols-4');
+    expect(shortcutIdx).toBeGreaterThan(-1);
+    expect(kpiIdx).toBeGreaterThan(shortcutIdx);
+    expect(dashHtml).toContain('min-h-[44px]');
+    expect(dashHtml).toContain('md:hidden');
+
+    const modalHtml = renderToStaticMarkup(
+      createElement(QuickVerifyModal, {
+        open: true,
+        onClose: () => {},
+        actor,
+        units: SAMPLE_UNITS,
+        assets: [],
+        personnel: [],
+        canViewPii: caps.canViewPii,
+        isOnline: false,
+      })
+    );
+    expect(modalHtml).toContain('Consulta Rápida Offline');
+    expect(modalHtml).toContain('SINCRA1');
+  });
+});
+
+describe('SINCRA — Blindagem Transversal de PII, Fila Offline e Integridade CREATE/UPDATE', () => {
+  it('bloqueia exportação CSV nominal/cargo/NIP quando canViewPii === false', () => {
+    const asset: Asset = {
+      id: 'bem-csv-1',
+      numeroSerie: 'SN-CSV-001',
+      categoria: 'Armamento',
+      marca: 'Glock',
+      modelo: '19',
+      dataAquisicao: '2026-03-10',
+      unidadeId: 'u_cg',
+      responsavelAtualId: 'pers_99',
+      responsavelAtualNome: 'Inspector João Muxima',
+      estado: 'Atribuído',
+      observacoes: 'Porte emitido NIP-99402-HUA na unidade',
+      createdAt: '2026-03-10T00:00:00Z',
+      updatedAt: '2026-03-10T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+    const movement: Movement = {
+      id: 'mov-csv-1',
+      tipo: 'Atribuição',
+      dataHora: '2026-03-11T09:00:00Z',
+      bemId: 'bem-csv-1',
+      bemNumeroSerie: 'SN-CSV-001',
+      unidadeOrigemId: 'u_cg',
+      unidadeDestinoId: 'u_cg',
+      responsavelRecebedorId: 'pers_99',
+      responsavelRecebedorNome: 'Inspector João Muxima',
+      responsavelRecebedorCargo: 'Comandante de Esquadra',
+      registadoPorUid: 'usr_reg_1',
+      registadoPorNome: 'Oficial Maria Civil',
+      docReferencia: 'GUIA-NIP-99402-HUA',
+      observacoes: 'Entrega sob NIP-99402-HUA',
+      estadoBemResultante: 'Atribuído',
+      createdAt: '2026-03-11T09:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+    const person: Personnel = {
+      id: 'pers_99',
+      nomeCompleto: 'Inspector João Muxima',
+      numeroMatricula: 'NIP-99402-HUA',
+      cargo: 'Comandante de Esquadra',
+      unidadeId: 'u_cg',
+      estado: 'Ativo',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    const invCsv = buildInventoryCsv([asset], SAMPLE_UNITS, 'ADMIN_PROVINCIAL', false);
+    expect(invCsv).not.toContain('João Muxima');
+    expect(invCsv).not.toContain('NIP-99402-HUA');
+    expect(invCsv).toContain(getPersonnelOperationalCodename('pers_99'));
+
+    const movCsv = buildMovementsCsv([movement], SAMPLE_UNITS, 'ADMIN_PROVINCIAL', false);
+    expect(movCsv).not.toContain('João Muxima');
+    expect(movCsv).not.toContain('Maria Civil');
+    expect(movCsv).not.toContain('Comandante de Esquadra');
+    expect(movCsv).not.toContain('NIP-99402-HUA');
+    expect(movCsv).toContain(getPersonnelOperationalCodename('pers_99'));
+    expect(movCsv).toContain(getPersonnelOperationalCodename('usr_reg_1'));
+
+    const persCsv = buildPersonnelCsv([person], SAMPLE_UNITS, 'ADMIN_PROVINCIAL', false);
+    expect(persCsv).not.toContain('João Muxima');
+    expect(persCsv).not.toContain('NIP-99402-HUA');
+    expect(persCsv).not.toContain('Comandante de Esquadra');
+  });
+
+  it('sanitiza padrões explícitos de NIP na contingencyQueue offline', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    try {
+      const uid = 'op-offline-pii';
+      const entry = enqueueContingencyEntry({
+        id: 'cont-nip-1',
+        uid,
+        unidadeOrigem: 'u1',
+        timestamp: '2026-04-06T09:00:00Z',
+        status: 'PENDING_SYNC',
+        motivoRejeicao: null,
+        dedupKey: 'k-NIP-99402-HUA',
+        payload: {
+          kind: 'MOVEMENT',
+          bemId: 'bem_1',
+          bemNumeroSerie: 'SN-1',
+          tipo: 'Manutenção',
+          unidadeDestinoId: 'u1',
+          responsavelRecebedorId: 'pers_1',
+          docReferencia: 'GUIA-NIP-99402-HUA',
+          observacoes: 'Verificar NIP-99402-HUA na saída',
+          estadoBemResultante: 'Em Manutenção',
+        },
+      });
+      expect(entry.payload.docReferencia).not.toContain('NIP-99402-HUA');
+      expect(entry.payload.observacoes).not.toContain('NIP-99402-HUA');
+      expect(entry.dedupKey).not.toContain('NIP-99402-HUA');
+
+      markContingencyRejected(uid, entry.id, 'REJECTED_POLICY', 'Falha NIP-99402-HUA rejeitada');
+      const queue = readContingencyQueue(uid);
+      expect(JSON.stringify(queue)).not.toContain('NIP-99402-HUA');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('bloqueia CREATE com PII/NIP não autorizado e preserva identidade civil em UPDATE/movimento parcial quando canViewPii === false', async () => {
+    resetDevSandboxData();
+    const adminProvActor: ActorContext = {
+      uid: 'dev_admin_prov_huambo',
+      nome: 'Comissário Provincial Civil Real',
+      email: 'admin.hua@sincra.dev',
+      role: 'ADMIN_PROVINCIAL',
+      rawRole: 'ADMIN_PROVINCIAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_prov_huambo',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit_cmd_prov_huambo',
+      provinceIds: ['huambo'],
+    };
+
+    const strictUnit: Unit = {
+      id: 'unit_esq_1_caala',
+      nome: '1.ª Esquadra da Caála',
+      codigo: 'ESQ1-CAA',
+      unitCode: 'HUA-CAA-ESQ01',
+      provincia: 'Huambo',
+      provinceId: 'huambo',
+      tipoUnidade: 'ESQUADRA',
+      branchType: 'PNA',
+      municipalityId: 'huambo__caala',
+      communeId: null,
+      unidadeSuperiorId: 'unit_cmd_mun_caala',
+      ancestorIds: ['unit_cmd_prov_huambo', 'unit_cmd_mun_caala'],
+      coordenadas: null,
+      estado: 'Ativa',
+      createdAt: '2026-04-01T00:00:00Z',
+      updatedAt: '2026-04-01T00:00:00Z',
+      syncMeta: CONFIRMED,
+    };
+
+    // CREATE com nome civil sem responsavelAtualId é rejeitado quando canViewPii === false
+    await expect(
+      devSandboxRepositories.inventory.create(
+        {
+          numeroSerie: 'AKM-BLOCK-01',
+          categoria: 'Armamento',
+          marca: 'Kalashnikov',
+          modelo: 'AKM',
+          dataAquisicao: '2026-04-01',
+          unidadeId: strictUnit.id,
+          responsavelAtualId: null,
+          responsavelAtualNome: 'João Civil Não Autorizado',
+          estado: 'Atribuído',
+          observacoes: 'Sem referência operacional',
+        },
+        adminProvActor,
+        strictUnit,
+        { canViewPii: false }
+      )
+    ).rejects.toThrow(/OP-/i);
+
+    // CREATE com padrão NIP em observações também é rejeitado quando canViewPii === false
+    await expect(
+      devSandboxRepositories.inventory.create(
+        {
+          numeroSerie: 'AKM-BLOCK-02',
+          categoria: 'Armamento',
+          marca: 'Kalashnikov',
+          modelo: 'AKM',
+          dataAquisicao: '2026-04-01',
+          unidadeId: strictUnit.id,
+          responsavelAtualId: 'pers_1',
+          responsavelAtualNome: 'OP-PERS_1',
+          estado: 'Atribuído',
+          observacoes: 'Guia NIP-99402-HUA',
+        },
+        adminProvActor,
+        strictUnit,
+        { canViewPii: false }
+      )
+    ).rejects.toThrow(/NIP/i);
+
+    // Subscreve inventário e PII para verificar preservação de identidade civil em UPDATE e movimento parcial
+    let capturedAssets: Asset[] = [];
+    let capturedPii: PiiRecord[] = [];
+    const nacScope = {
+      role: 'ADMIN_NACIONAL' as const,
+      unidadeId: 'unit_cmd_geral',
+      scopeType: 'NATIONAL' as const,
+      scopeMode: 'NATIONAL' as const,
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+    const unsubAssets = devSandboxRepositories.inventory.subscribe(nacScope, {
+      onData: (rows) => {
+        capturedAssets = rows;
+      },
+      onError: () => undefined,
+    });
+    const unsubPii = devSandboxRepositories.pii.subscribe(nacScope, {
+      onData: (rows) => {
+        capturedPii = rows;
+      },
+      onError: () => undefined,
+    });
+
+    const bem1Before = capturedAssets.find((a) => a.id === 'bem_1');
+    const bem1PiiBefore = capturedPii.find((p) => p.entityId === 'bem_1');
+    expect(bem1Before).toBeTruthy();
+    expect(bem1Before?.responsavelAtualId).toBeTruthy();
+    const originalRespId = bem1Before!.responsavelAtualId!;
+    const originalCivilName = bem1PiiBefore?.responsavelNome ?? '';
+    expect(originalCivilName.length).toBeGreaterThan(0);
+
+    // UPDATE parcial omitindo responsavelAtualId em estado não-institucional preserva responsavelAtualId e nome civil em pii_records
+    await devSandboxRepositories.inventory.update(
+      {
+        id: bem1Before!.id,
+        numeroSerie: bem1Before!.numeroSerie,
+        categoria: bem1Before!.categoria,
+        marca: bem1Before!.marca,
+        modelo: bem1Before!.modelo,
+        dataAquisicao: bem1Before!.dataAquisicao,
+        unidadeId: bem1Before!.unidadeId,
+        responsavelAtualId: null,
+        responsavelAtualNome: getPersonnelOperationalCodename(originalRespId),
+        estado: 'Em Manutenção',
+        observacoes: 'Manutenção preventiva sem troca de custodiante',
+      },
+      adminProvActor,
+      strictUnit,
+      { canViewPii: false }
+    );
+
+    const bem1AfterUpdate = capturedAssets.find((a) => a.id === 'bem_1');
+    const bem1PiiAfterUpdate = capturedPii.find((p) => p.entityId === 'bem_1');
+    expect(bem1AfterUpdate?.responsavelAtualId).toBe(originalRespId);
+    expect(bem1PiiAfterUpdate?.responsavelNome).toBe(originalCivilName);
+
+    // Movimento de Manutenção sem mudança de custodiante também preserva nome civil em pii_records do bem
+    const hiddenPolicy = makePolicy({
+      id: 'prov_huambo',
+      targetType: 'PROVINCE',
+      targetId: 'huambo',
+      provinceId: 'huambo',
+      level: 2,
+      allowPiiView: false,
+    });
+    await devSandboxRepositories.movements.registerMovement(
+      {
+        bemId: bem1Before!.id,
+        tipo: 'Manutenção',
+        unidadeDestinoId: bem1Before!.unidadeId,
+        responsavelRecebedorId: originalRespId,
+        responsavelRecebedorNome: getPersonnelOperationalCodename(originalRespId),
+        responsavelRecebedorCargo: '',
+        docReferencia: 'ORDEM-MAN-01',
+        observacoes: 'Oficina sem alteração de custódia',
+      },
+      bem1AfterUpdate!,
+      adminProvActor,
+      true,
+      strictUnit,
+      strictUnit,
+      [hiddenPolicy]
+    );
+
+    const bem1PiiAfterMove = capturedPii.find((p) => p.entityId === 'bem_1');
+    expect(bem1PiiAfterMove?.responsavelNome).toBe(originalCivilName);
+
+    unsubAssets();
+    unsubPii();
+  });
+
+  it('ADMIN_NACIONAL grava Nome Real + NIP apenas em /central_identity_directory mantendo /users sem PII e UsersPage pesquisa só por OP- quando canViewPii=false', async () => {
+    resetDevSandboxData();
+    const nacActor: ActorContext = {
+      uid: 'dev_admin_nacional',
+      nome: 'Comandante Nacional',
+      email: 'nac@sincra.dev',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+
+    let capturedUsers: AppUser[] = [];
+    let capturedLogs: AuditLog[] = [];
+    const nacScope = {
+      role: 'ADMIN_NACIONAL' as const,
+      unidadeId: 'unit_cmd_nac',
+      scopeType: 'NATIONAL' as const,
+      scopeMode: 'NATIONAL' as const,
+      scopeUnitId: null,
+      provinceIds: [],
+    };
+    const unsubUsers = devSandboxRepositories.users.subscribeScoped(nacScope, {
+      onData: (rows) => {
+        capturedUsers = rows;
+      },
+      onError: () => undefined,
+    });
+    const unsubLogs = devSandboxRepositories.audit.subscribe(nacScope, {
+      onData: (rows) => {
+        capturedLogs = rows;
+      },
+      onError: () => undefined,
+    });
+
+    const createdUid = await devSandboxRepositories.users.provisionUser(
+      {
+        nome: 'Superintendente Ernesto Kiala',
+        numeroNip: 'NIP-77881-LDA',
+        email: 'ekiala@sincra.ao',
+        password: 'Password123!',
+        role: 'ADMIN_PROVINCIAL',
+        unidadeId: 'unit_cmd_prov_hua',
+        scopeType: 'PROVINCE',
+        scopeMode: 'SUBTREE',
+        scopeUnitId: 'unit_cmd_prov_hua',
+        provinceIds: ['huambo'],
+        estado: 'Ativo',
+      },
+      nacActor,
+      { canViewPii: true }
+    );
+
+    const createdUserDoc = capturedUsers.find((u) => u.uid === createdUid);
+    expect(createdUserDoc).toBeTruthy();
+    expect(createdUserDoc?.nome).toBe(getPersonnelOperationalCodename(createdUid));
+    expect(createdUserDoc?.nome).not.toContain('Ernesto Kiala');
+    expect(JSON.stringify(createdUserDoc)).not.toContain('NIP-77881-LDA');
+
+    const directoryResult = await devSandboxRepositories.zeroTrust.lookupCentralIdentity(
+      createdUid,
+      'Verificação administrativa do aprovisionamento central',
+      nacActor
+    );
+    expect(directoryResult.entry?.nomeCivil).toBe('Superintendente Ernesto Kiala');
+    expect(directoryResult.entry?.numeroNip).toBe('NIP-77881-LDA');
+
+    const dirLogs = capturedLogs.filter((l) => l.acao === 'DIRECTORY_UPSERT' && l.entidadeId === createdUid);
+    expect(dirLogs.length).toBeGreaterThanOrEqual(1);
+
+    // UsersPage com canViewPii=false inclui pesquisa sem PII e contador neutro
+    const provActor: ActorContext = {
+      uid: 'dev_admin_prov_hua',
+      nome: 'OP-OV_HUA',
+      email: 'prov@sincra.dev',
+      role: 'ADMIN_PROVINCIAL',
+      rawRole: 'ADMIN_PROVINCIAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_cmd_prov_hua',
+      scopeType: 'PROVINCE',
+      scopeMode: 'SUBTREE',
+      scopeUnitId: 'unit_cmd_prov_hua',
+      provinceIds: ['huambo'],
+    };
+    const strictCaps = evaluateEffectiveCapabilities(
+      provActor,
+      { unitId: 'unit_cmd_prov_hua', provinceId: 'huambo' },
+      [
+        makePolicy({
+          id: 'prov_huambo',
+          targetType: 'PROVINCE',
+          targetId: 'huambo',
+          provinceId: 'huambo',
+          level: 2,
+          allowPiiView: false,
+        }),
+      ]
+    );
+    expect(strictCaps.canViewPii).toBe(false);
+    const usersHtml = renderToStaticMarkup(
+      createElement(UsersPage, {
+        actor: provActor,
+        users: [createdUserDoc!],
+        units: SAMPLE_UNITS,
+        capabilities: strictCaps,
+        isOnline: true,
+        onError: () => undefined,
+      })
+    );
+    expect(usersHtml).toContain('Pesquisar por referência OP-..., perfil ou unidade');
+    expect(usersHtml).not.toContain('Pesquisar por nome, email');
+    expect(usersHtml).toContain('registo(s)');
+    expect(usersHtml).not.toContain('Ernesto Kiala');
+    expect(usersHtml).not.toContain('ekiala@sincra.ao');
+    expect(usersHtml).not.toContain('NIP-77881-LDA');
+
+    // Garantia estrutural em useSincraData e páginas operacionais
+    const useSincraDataSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/hooks/useSincraData.ts'), 'utf8');
+    expect(useSincraDataSrc).toContain('if (policiesLoaded && canViewPii)');
+    expect(useSincraDataSrc).toContain('isAuditorRole(scope.role)');
+    expect(useSincraDataSrc).toContain('projectPersonnelForActor');
+    expect(useSincraDataSrc).toContain('projectUserForActor');
+
+    const usersPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/UsersPage.tsx'), 'utf8');
+    expect(usersPageSrc).toContain('if (canViewPii)');
+    expect(usersPageSrc).toContain('opCode.includes(q)');
+
+    unsubUsers();
+    unsubLogs();
+  });
+});
+
+describe('SINCRA — Dashboard Institucional Desktop/Mobile e AppShell', () => {
+  it('formatReadableSyncError traduz nomes internos de colecções para rótulos legíveis', () => {
+    const errJson = JSON.stringify({
+      error: 'Missing or insufficient permissions (permission-denied)',
+      operationType: 'list',
+      path: 'inventory/bem_1',
+    });
+    const readable = formatReadableSyncError(new Error(errJson));
+    expect(readable).toContain('Inventário');
+    expect(readable).not.toContain('inventory/bem_1');
+  });
+
+  it('AppShell protege identidade na sidebar com OP-... quando canViewPii=false e exibe Ver Detalhes accionável em erro real', () => {
+    const actor = makeActor({ uid: 'usr_real_999', nome: 'Agente Civil Tavares' });
+    const hiddenPolicy = makePolicy({
+      id: 'unit_u_cg',
+      targetType: 'UNIT',
+      targetId: SAMPLE_UNITS[0].id,
+      provinceId: SAMPLE_UNITS[0].provinceId,
+      level: 2,
+      allowPiiView: false,
+    });
+    const caps = evaluateEffectiveCapabilities(actor, SAMPLE_UNITS[0], [hiddenPolicy]);
+    expect(caps.canViewPii).toBe(false);
+
+    const shellHtml = renderToStaticMarkup(
+      createElement(AppShell, {
+        activeRoute: 'dashboard',
+        onNavigate: () => {},
+        actor,
+        unitName: 'CG-01',
+        capabilities: caps,
+        openIncidentsCount: 2,
+        networkSyncState: 'Online',
+        pendingWritesCount: 0,
+        syncError: 'Acesso restringido em "Inventário". Verifique o perfil, unidade atribuída e estado da conta.',
+        onDismissError: () => {},
+        onRequestCentralAccess: () => {},
+        onReportIncident: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+
+    expect(shellHtml).toContain(getPersonnelOperationalCodename('usr_real_999'));
+    expect(shellHtml).not.toContain('Agente Civil Tavares');
+    expect(shellHtml).toContain('Ver Detalhes');
+    expect(shellHtml).toContain('role="alert"');
+    expect(shellHtml).not.toContain('animate-pulse');
+  });
+
+  it('DashboardPage renderiza 4 KPIs reais, donut SVG de Distribuição por Unidade, 3 campos rápidos e Últimas Movimentações sem vazar PII/NIP', () => {
+    const actor = makeActor({ role: 'ADMIN_PROVINCIAL', uid: 'usr_op_55' });
+    const hiddenPolicy = makePolicy({
+      id: 'unit_u_cg',
+      targetType: 'UNIT',
+      targetId: SAMPLE_UNITS[0].id,
+      provinceId: SAMPLE_UNITS[0].provinceId,
+      level: 2,
+      allowPiiView: false,
+    });
+    const caps = evaluateEffectiveCapabilities(actor, SAMPLE_UNITS[0], [hiddenPolicy]);
+
+    const assets: Asset[] = [
+      {
+        id: 'ast-1',
+        numeroSerie: 'AKM-101',
+        categoria: 'Armamento',
+        marca: 'Kalashnikov',
+        modelo: 'AKM',
+        dataAquisicao: '2026-02-01',
+        unidadeId: SAMPLE_UNITS[0].id,
+        responsavelAtualId: 'pers_88',
+        responsavelAtualNome: 'Chefe Joaquim Civil',
+        estado: 'Atribuído',
+        observacoes: '',
+        createdAt: '2026-02-01T00:00:00Z',
+        updatedAt: '2026-02-01T00:00:00Z',
+        syncMeta: CONFIRMED,
+      },
+      {
+        id: 'ast-2',
+        numeroSerie: 'GLK-202',
+        categoria: 'Armamento',
+        marca: 'Glock',
+        modelo: '19',
+        dataAquisicao: '2026-02-02',
+        unidadeId: SAMPLE_UNITS[0].id,
+        responsavelAtualId: null,
+        responsavelAtualNome: 'Arrecadação',
+        estado: 'Em Arrecadação',
+        observacoes: '',
+        createdAt: '2026-02-02T00:00:00Z',
+        updatedAt: '2026-02-02T00:00:00Z',
+        syncMeta: CONFIRMED,
+      },
+    ];
+
+    const movements: Movement[] = [
+      {
+        id: 'mov-dash-1',
+        tipo: 'Atribuição',
+        dataHora: '2026-04-10T10:30:00Z',
+        bemId: 'ast-1',
+        bemNumeroSerie: 'AKM-101',
+        unidadeOrigemId: SAMPLE_UNITS[0].id,
+        unidadeDestinoId: SAMPLE_UNITS[0].id,
+        responsavelRecebedorId: 'pers_88',
+        responsavelRecebedorNome: 'Chefe Joaquim Civil',
+        responsavelRecebedorCargo: 'Inspector',
+        registadoPorUid: 'usr_op_55',
+        registadoPorNome: 'Operador Civil',
+        docReferencia: 'GUIA-01',
+        observacoes: 'Entrega NIP-55120-LDA verificada',
+        estadoBemResultante: 'Atribuído',
+        createdAt: '2026-04-10T10:30:00Z',
+        syncMeta: CONFIRMED,
+      },
+    ];
+
+    const dashHtml = renderToStaticMarkup(
+      createElement(DashboardPage, {
+        actor,
+        assets,
+        movements,
+        units: SAMPLE_UNITS,
+        personnel: [],
+        securityPolicies: [hiddenPolicy],
+        capabilities: caps,
+        isOnline: true,
+        onError: () => {},
+        onOpenMovements: () => {},
+      })
+    );
+
+    expect(dashHtml).toContain('Total Inventário');
+    expect(dashHtml).toContain('Em Arrecadação');
+    expect(dashHtml).toContain('Atribuído');
+    expect(dashHtml).toContain('Manutenção / Ocorrências');
+    expect(dashHtml).toContain('Distribuição por Unidade');
+    expect(dashHtml).toContain('Todo Inventário');
+    expect(dashHtml).toContain('Ação Rápida — Registo de Movimento');
+    expect(dashHtml).toContain('Nº Série / ID');
+    expect(dashHtml).toContain('Destino / Responsável');
+    expect(dashHtml).toContain('Últimas Movimentações');
+    expect(dashHtml).toContain('Ver Todas');
+    expect(dashHtml).toContain('<circle');
+    expect(dashHtml).toContain(getPersonnelOperationalCodename('pers_88'));
+    expect(dashHtml).not.toContain('Chefe Joaquim Civil');
+    expect(dashHtml).not.toContain('NIP-55120-LDA');
+  });
+
+  it('useSincraData e useSincraAuth fazem latch e unsubscribe imediato em permission-denied sem retry loop nem re-subscrição por política', () => {
+    const useSincraDataSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/hooks/useSincraData.ts'),
+      'utf8'
+    );
+    const useSincraAuthSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/hooks/useSincraAuth.ts'),
+      'utf8'
+    );
+    const incidentRepoSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/repositories/firestore/incidentRepository.ts'),
+      'utf8'
+    );
+
+    expect(useSincraDataSrc).toContain('permissionDeniedLatchRef');
+    expect(useSincraDataSrc).toContain('subscribeLatched');
+    expect(useSincraDataSrc).toContain("if (mode === 'central')");
+    expect(useSincraDataSrc).toContain('setPoliciesRestricted(true)');
+    expect(useSincraAuthSrc).toContain('devicesDeniedForUidRef');
+    expect(incidentRepoSrc).toContain('fatalEmitted');
+  });
+
+  it('AppShell separa Catálogo Local para sub-barra mobile (sem colidir com SINCRA) e protege identidade quando políticas ainda carregam ou estão restritas', () => {
+    const actor = makeActor({ uid: 'usr_real_555', nome: 'Agente Civil Nuno' });
+    const caps = evaluateEffectiveCapabilities(actor, SAMPLE_UNITS[0], []);
+
+    const loadingShell = renderToStaticMarkup(
+      createElement(AppShell, {
+        activeRoute: 'dashboard',
+        onNavigate: () => {},
+        actor,
+        unitName: '1.ª Esquadra da Caála',
+        capabilities: caps,
+        policiesLoaded: false,
+        policiesRestricted: false,
+        openIncidentsCount: 0,
+        networkSyncState: 'Online',
+        catalogStatus: buildTerritorialCatalogTelemetry({
+          provinces: resolveCatalogResourceState({
+            remoteItems: [{ ...OFFICIAL_PROVINCES_SEED[0], versao: TERRITORIAL_SEED_VERSION, syncMeta: CONFIRMED }],
+            seedItems: OFFICIAL_PROVINCES_SEED,
+            isOnline: true,
+            error: null,
+            expectedVersion: TERRITORIAL_SEED_VERSION,
+          }).status,
+          municipalities: resolveCatalogResourceState({
+            remoteItems: [],
+            seedItems: OFFICIAL_MUNICIPALITIES_SEED,
+            isOnline: true,
+            error: new Error('permission-denied'),
+            expectedVersion: TERRITORIAL_SEED_VERSION,
+          }).status,
+          communes: resolveCatalogResourceState({
+            remoteItems: [],
+            seedItems: OFFICIAL_COMMUNES_SEED,
+            isOnline: true,
+            error: new Error('permission-denied'),
+            expectedVersion: TERRITORIAL_SEED_VERSION,
+          }).status,
+        }),
+        pendingWritesCount: 0,
+        syncError: null,
+        onDismissError: () => {},
+        onRequestCentralAccess: () => {},
+        onReportIncident: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+
+    expect(loadingShell).toContain(getPersonnelOperationalCodename('usr_real_555'));
+    expect(loadingShell).not.toContain('Agente Civil Nuno');
+    expect(loadingShell).toContain('hidden md:inline-flex');
+    expect(loadingShell).toContain('md:hidden bg-[#0B1830]');
+    expect(loadingShell).toContain('Catálogo Local');
+
+    const restrictedShell = renderToStaticMarkup(
+      createElement(AppShell, {
+        activeRoute: 'dashboard',
+        onNavigate: () => {},
+        actor,
+        unitName: '1.ª Esquadra da Caála',
+        capabilities: caps,
+        policiesLoaded: true,
+        policiesRestricted: true,
+        openIncidentsCount: 0,
+        networkSyncState: 'Online',
+        pendingWritesCount: 0,
+        syncError: null,
+        onDismissError: () => {},
+        onRequestCentralAccess: () => {},
+        onReportIncident: () => {},
+        onSignOut: () => {},
+        children: null,
+      })
+    );
+
+    expect(restrictedShell).toContain(getPersonnelOperationalCodename('usr_real_555'));
+    expect(restrictedShell).not.toContain('Agente Civil Nuno');
+  });
+
+  it('seedDevSandboxDemo popula unidades, armas em todos os estados de KPI e movimentações em modo DEV', () => {
+    expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'operational', 'OPERADOR')).toBe(true);
+    const seeded = seedDevSandboxDemo();
+    expect(seeded.units).toBeGreaterThanOrEqual(10);
+    expect(seeded.assets).toBeGreaterThanOrEqual(8);
+    expect(seeded.movements).toBeGreaterThanOrEqual(4);
+
+    let capturedAssets: Asset[] = [];
+    let capturedMovements: Movement[] = [];
+    const opScope = {
+      role: 'OPERADOR' as const,
+      unidadeId: 'unit_esq_1_caala',
+      scopeType: 'UNIT' as const,
+      scopeMode: 'EXACT' as const,
+      scopeUnitId: 'unit_esq_1_caala',
+      provinceIds: ['huambo' as const],
+    };
+
+    const unsubA = devSandboxRepositories.inventory.subscribe(opScope, {
+      onData: (items) => {
+        capturedAssets = items;
+      },
+      onError: () => {},
+    });
+    const unsubM = devSandboxRepositories.movements.subscribe(opScope, {
+      onData: (items) => {
+        capturedMovements = items;
+      },
+      onError: () => {},
+    });
+
+    expect(capturedAssets.some((a) => a.estado === 'Atribuído')).toBe(true);
+    expect(capturedAssets.some((a) => a.estado === 'Em Arrecadação')).toBe(true);
+    expect(capturedAssets.some((a) => a.estado === 'Em Manutenção')).toBe(true);
+    expect(capturedMovements.length).toBeGreaterThanOrEqual(3);
+
+    unsubA();
+    unsubM();
+    deactivateDevSandbox();
+  });
+});
 
 
 

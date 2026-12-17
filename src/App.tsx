@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { AppShell, type NavRoute } from './components/AppShell';
 import { CentralAdminShell, type CentralNavRoute } from './components/CentralAdminShell';
 import { CentralLoginGateModal } from './components/CentralLoginGateModal';
@@ -15,7 +15,9 @@ import {
   notifySafeUpdateWindow,
   setLiveUpdateSafetyProvider,
 } from './services/pwa/liveUpdater';
+import { writeTacticalCacheMeta } from './services/security/tacticalLookupService';
 import { AuditPage } from './pages/AuditPage';
+import { CredentialsPage } from './pages/CredentialsPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { LoginPage } from './pages/LoginPage';
@@ -26,10 +28,18 @@ import { UsersPage } from './pages/UsersPage';
 import { CentralCommandPage } from './pages/central/CentralCommandPage';
 import { CentralIncidentsPage } from './pages/central/CentralIncidentsPage';
 import { CentralTerritoryPage } from './pages/central/CentralTerritoryPage';
+import { CentralZeroTrustPage } from './pages/central/CentralZeroTrustPage';
 import { SecurityPoliciesPage } from './pages/central/SecurityPoliciesPage';
 import type { ActorContext } from './types';
+import { formatUnitOptionLabel } from './utils/unitCode';
 
 const SENTINEL_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+
+const LazyDevSandboxSwitcher = import.meta.env.DEV
+  ? lazy(() =>
+      import('./dev/DevSandboxSwitcher').then((m) => ({ default: m.DevSandboxSwitcher }))
+    )
+  : null;
 
 function OperationalWorkspace({
   actor,
@@ -54,7 +64,8 @@ function OperationalWorkspace({
   );
 
   const unitName = useMemo(() => {
-    return data.units.find((u) => u.id === actor.unidadeId)?.nome ?? actor.unidadeId;
+    const found = data.units.find((u) => u.id === actor.unidadeId);
+    return found ? formatUnitOptionLabel(found) : actor.unidadeId;
   }, [actor.unidadeId, data.units]);
 
   const openIncidentsCount = useMemo(
@@ -79,6 +90,12 @@ function OperationalWorkspace({
   useEffect(() => {
     notifySafeUpdateWindow();
   }, [activeRoute]);
+
+  useEffect(() => {
+    if (!data.loading && data.isOnline) {
+      writeTacticalCacheMeta(actor, data.units.length);
+    }
+  }, [actor, data.isOnline, data.loading, data.units.length]);
 
   useEffect(() => {
     if (sentinelLocked) return;
@@ -136,8 +153,11 @@ function OperationalWorkspace({
         actor={actor}
         unitName={unitName}
         capabilities={data.sectorCapabilities}
+        policiesLoaded={data.policiesLoaded}
+        policiesRestricted={data.policiesRestricted}
         openIncidentsCount={openIncidentsCount}
         networkSyncState={data.networkSyncState}
+        catalogStatus={data.catalogStatus}
         pendingWritesCount={data.pendingWritesCount}
         syncError={data.syncError}
         authError={authError}
@@ -164,13 +184,17 @@ function OperationalWorkspace({
         )}
 
         {data.loading ? (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="space-y-4" aria-label="A carregar painel operacional">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
               {[1, 2, 3, 4].map((k) => (
-                <div key={k} className="h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
+                <div key={k} className="h-24 md:h-28 rounded-xl border border-slate-200 bg-white animate-pulse" />
               ))}
             </div>
-            <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="hidden md:block h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+              <div className="h-64 rounded-xl border border-slate-200 bg-white animate-pulse" />
+            </div>
+            <div className="h-56 rounded-xl border border-slate-200 bg-white animate-pulse" />
           </div>
         ) : (
           <>
@@ -180,9 +204,14 @@ function OperationalWorkspace({
                 assets={data.assets}
                 movements={data.movements}
                 units={data.units}
+                provinces={data.provinces}
+                municipalities={data.municipalities}
                 personnel={data.personnel}
                 securityPolicies={data.securityPolicies}
                 capabilities={data.sectorCapabilities}
+                credentialPublicKeys={data.credentialPublicKeys}
+                revocationList={data.revocationList}
+                revocationConfig={data.revocationConfig}
                 isOnline={data.isOnline}
                 onError={data.reportError}
                 onOpenMovements={() => setActiveRoute('movements')}
@@ -193,8 +222,10 @@ function OperationalWorkspace({
                 actor={actor}
                 assets={data.assets}
                 units={data.units}
+                municipalities={data.municipalities}
                 personnel={data.personnel}
                 capabilities={data.sectorCapabilities}
+                isOnline={data.isOnline}
                 onError={data.reportError}
               />
             )}
@@ -204,6 +235,7 @@ function OperationalWorkspace({
                 movements={data.movements}
                 assets={data.assets}
                 units={data.units}
+                municipalities={data.municipalities}
                 personnel={data.personnel}
                 securityPolicies={data.securityPolicies}
                 capabilities={data.sectorCapabilities}
@@ -231,12 +263,27 @@ function OperationalWorkspace({
                 onError={data.reportError}
               />
             )}
+            {activeRoute === 'credentials' && (
+              <CredentialsPage
+                actor={actor}
+                units={data.units}
+                assets={data.assets}
+                personnel={data.personnel}
+                canViewPii={data.sectorCapabilities.canViewPii}
+                credentialPublicKeys={data.credentialPublicKeys}
+                revocationList={data.revocationList}
+                revocationConfig={data.revocationConfig}
+                isOnline={data.isOnline}
+                onError={data.reportError}
+              />
+            )}
             {activeRoute === 'users' && (
               <UsersPage
                 actor={actor}
                 users={data.users}
                 units={data.units}
                 provinces={data.provinces}
+                municipalities={data.municipalities}
                 capabilities={data.sectorCapabilities}
                 isOnline={data.isOnline}
                 onError={data.reportError}
@@ -307,6 +354,7 @@ function CentralWorkspace({
       actor={actor}
       provincesCount={data.provinces.length}
       networkSyncState={data.networkSyncState}
+      catalogStatus={data.catalogStatus}
       pendingWritesCount={data.pendingWritesCount}
       lockdownCount={lockdownCount}
       openIncidentsCount={openIncidentsCount}
@@ -370,12 +418,28 @@ function CentralWorkspace({
               onError={data.reportError}
             />
           )}
+          {activeRoute === 'zero_trust' && (
+            <CentralZeroTrustPage
+              actor={actor}
+              units={data.units}
+              provinces={data.provinces}
+              municipalities={data.municipalities}
+              assets={data.assets}
+              credentialPublicKeys={data.credentialPublicKeys}
+              revocationList={data.revocationList}
+              revocationConfig={data.revocationConfig}
+              isOnline={data.isOnline}
+              onError={data.reportError}
+            />
+          )}
           {activeRoute === 'users' && (
             <UsersPage
               actor={actor}
               users={data.users}
               units={data.units}
               provinces={data.provinces}
+              municipalities={data.municipalities}
+              allowCentralDirectoryPrebind
               isOnline={data.isOnline}
               onError={data.reportError}
             />
@@ -411,52 +475,68 @@ function SincraRouter() {
     }
   }, [auth.phase]);
 
-  if (auth.phase === 'central_reauth_required') {
+  const mainView = (() => {
+    if (auth.phase === 'central_reauth_required') {
+      return (
+        <CentralLoginGateModal
+          error={auth.error}
+          transitioning={auth.centralTransitioning}
+          onAuthenticate={auth.authenticateForCentralPanel}
+          onCancel={auth.cancelCentralAccess}
+        />
+      );
+    }
+
+    if (auth.phase === 'central_authenticated' && auth.actor) {
+      return (
+        <CentralWorkspace
+          actor={auth.actor}
+          onSignOut={(pending) => void auth.signOut(pending)}
+        />
+      );
+    }
+
+    if (auth.phase === 'authenticated' && auth.actor) {
+      return (
+        <OperationalWorkspace
+          actor={auth.actor}
+          authError={auth.error}
+          onClearAuthError={auth.clearError}
+          onRequestCentralAccess={(pending) => void auth.requestCentralAccess(pending)}
+          onSignOut={(pending) => void auth.signOut(pending)}
+        />
+      );
+    }
+
     return (
-      <CentralLoginGateModal
+      <LoginPage
+        phase={auth.phase}
+        authStage={auth.authStage}
+        authEmail={auth.authEmail}
         error={auth.error}
-        transitioning={auth.centralTransitioning}
-        onAuthenticate={auth.authenticateForCentralPanel}
-        onCancel={auth.cancelCentralAccess}
+        onSignIn={auth.signIn}
+        onSendPasswordReset={auth.sendPasswordReset}
+        onRegisterBootstrap={auth.registerBootstrapAccount}
+        onCompleteBootstrap={auth.completeBootstrap}
+        onResendVerification={auth.resendVerification}
+        onRecheckVerification={auth.recheckVerification}
+        onSignOut={auth.signOut}
+        onVerifyActivationToken={auth.verifyActivationToken}
+        onActivateWithToken={auth.activateWithToken}
+        onDevQuickLogin={import.meta.env.DEV ? auth.signInWithDevCode : undefined}
       />
     );
-  }
-
-  if (auth.phase === 'central_authenticated' && auth.actor) {
-    return (
-      <CentralWorkspace
-        actor={auth.actor}
-        onSignOut={(pending) => void auth.signOut(pending)}
-      />
-    );
-  }
-
-  if (auth.phase === 'authenticated' && auth.actor) {
-    return (
-      <OperationalWorkspace
-        actor={auth.actor}
-        authError={auth.error}
-        onClearAuthError={auth.clearError}
-        onRequestCentralAccess={(pending) => void auth.requestCentralAccess(pending)}
-        onSignOut={(pending) => void auth.signOut(pending)}
-      />
-    );
-  }
+  })();
 
   return (
-    <LoginPage
-      phase={auth.phase}
-      authStage={auth.authStage}
-      authEmail={auth.authEmail}
-      error={auth.error}
-      onSignIn={auth.signIn}
-      onSendPasswordReset={auth.sendPasswordReset}
-      onRegisterBootstrap={auth.registerBootstrapAccount}
-      onCompleteBootstrap={auth.completeBootstrap}
-      onResendVerification={auth.resendVerification}
-      onRecheckVerification={auth.recheckVerification}
-      onSignOut={auth.signOut}
-    />
+    <>
+      {mainView}
+      {import.meta.env.DEV && auth.isSandboxActive && LazyDevSandboxSwitcher && (
+        <Suspense fallback={null}>
+          <LazyDevSandboxSwitcher />
+        </Suspense>
+      )}
+    </>
   );
 }
 

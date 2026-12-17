@@ -22,7 +22,13 @@ import type {
   SyncMetadata,
   Unit,
 } from '../../../types';
-import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
+import {
+  PROTECTED_PII_PLACEHOLDER,
+  containsExplicitNipPattern,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  isSafeNonCivilCustodianLabel,
+} from '../../../utils/masking';
 import {
   canRegisterMovement,
   canTransitionAssetStatus,
@@ -107,11 +113,25 @@ export const firestoreMovementRepository: IMovementRepository = {
       );
     }
 
+    let disposed = false;
+    let fatalEmitted = false;
     let primaryItems: Movement[] = [];
     let legacyOriginItems: Movement[] = [];
     let legacyDestItems: Movement[] = [];
+    let unsubPrimary = () => {};
+    let unsubLegacyOrig = () => {};
+    let unsubLegacyDest = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubPrimary();
+      unsubLegacyOrig();
+      unsubLegacyDest();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const map = new Map<string, Movement>();
       for (const m of legacyOriginItems) map.set(m.id, m);
       for (const m of legacyDestItems) map.set(m.id, m);
@@ -141,6 +161,9 @@ export const firestoreMovementRepository: IMovementRepository = {
             );
 
     const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
       try {
         handleFirestoreError(error, OperationType.LIST, 'movements', services.auth);
       } catch (wrapped) {
@@ -148,7 +171,7 @@ export const firestoreMovementRepository: IMovementRepository = {
       }
     };
 
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -160,7 +183,7 @@ export const firestoreMovementRepository: IMovementRepository = {
       onErr
     );
 
-    const unsubLegacyOrig = anchorId
+    unsubLegacyOrig = anchorId
       ? onSnapshot(
           query(colRef, where('unidadeOrigemId', '==', anchorId)),
           { includeMetadataChanges: true },
@@ -174,7 +197,7 @@ export const firestoreMovementRepository: IMovementRepository = {
         )
       : () => {};
 
-    const unsubLegacyDest = anchorId
+    unsubLegacyDest = anchorId
       ? onSnapshot(
           query(colRef, where('unidadeDestinoId', '==', anchorId)),
           { includeMetadataChanges: true },
@@ -188,11 +211,7 @@ export const firestoreMovementRepository: IMovementRepository = {
         )
       : () => {};
 
-    return () => {
-      unsubPrimary();
-      unsubLegacyOrig();
-      unsubLegacyDest();
-    };
+    return cleanup;
   },
 
   async registerMovement(
@@ -269,17 +288,47 @@ export const firestoreMovementRepository: IMovementRepository = {
     const nowIso = new Date().toISOString();
     const resultingStatus = resolveResultingAssetStatus(input.tipo);
 
+    const canHandlePii = origCaps.canViewPii && !isAuditorRole(actor.role);
+    if (
+      !canHandlePii &&
+      (containsExplicitNipPattern(input.docReferencia) ||
+        containsExplicitNipPattern(input.observacoes))
+    ) {
+      throw new Error(
+        'Sigilo PII activo: guia ou observações não podem conter NIP ou matrícula civil.'
+      );
+    }
+    if (
+      !canHandlePii &&
+      resultingStatus !== 'Em Arrecadação' &&
+      resultingStatus !== 'Abatido' &&
+      input.tipo !== 'Transferência' &&
+      !input.responsavelRecebedorId &&
+      !isSafeNonCivilCustodianLabel(input.responsavelRecebedorNome)
+    ) {
+      throw new Error(
+        'Sigilo PII activo: seleccione uma referência operacional (OP-...) em vez de nome civil.'
+      );
+    }
+
     const nextResponsavelId =
       resultingStatus === 'Em Arrecadação' || resultingStatus === 'Abatido'
         ? null
-        : input.responsavelRecebedorId;
+        : input.responsavelRecebedorId || asset.responsavelAtualId || null;
 
     const realResponsavelNome =
       resultingStatus === 'Em Arrecadação'
         ? 'Arrecadação'
         : resultingStatus === 'Abatido'
           ? 'Abatido'
-          : input.responsavelRecebedorNome.trim() || asset.responsavelAtualNome || 'Atribuído';
+          : !canHandlePii
+            ? nextResponsavelId
+              ? getPersonnelOperationalCodename(nextResponsavelId)
+              : 'Atribuído (OP-Sigilo)'
+            : input.responsavelRecebedorNome.trim() || asset.responsavelAtualNome || 'Atribuído';
+
+    const realResponsavelCargo = canHandlePii ? input.responsavelRecebedorCargo.trim() : '';
+    const realActorNome = canHandlePii ? actor.nome : getPersonnelOperationalCodename(actor.uid);
 
     const publicResponsavelNome =
       resultingStatus === 'Em Arrecadação'
@@ -288,7 +337,7 @@ export const firestoreMovementRepository: IMovementRepository = {
           ? 'Abatido'
           : PROTECTED_PII_PLACEHOLDER;
 
-    const publicCargoLabel = input.responsavelRecebedorCargo.trim() ? 'Cargo Protegido' : '';
+    const publicCargoLabel = realResponsavelCargo ? 'Cargo Protegido' : '';
 
     const batch = writeBatch(services.db);
 
@@ -305,14 +354,33 @@ export const firestoreMovementRepository: IMovementRepository = {
         updatedAt: serverTimestamp(),
       });
 
-      appendPiiRecordToBatch(services.db, batch, {
-        entityType: 'inventory',
-        entityId: asset.id,
-        unidadeId: destinoUnitId,
-        provinceId: destProvince,
-        unidadeAncestorIds: destAncestors,
-        responsavelNome: realResponsavelNome,
-      });
+      const custodianChanged = Boolean(
+        nextResponsavelId && nextResponsavelId !== asset.responsavelAtualId
+      );
+      const preserveAssetPii =
+        resultingStatus !== 'Em Arrecadação' &&
+        resultingStatus !== 'Abatido' &&
+        Boolean(asset.piiProtected) &&
+        !custodianChanged &&
+        (!canHandlePii || isSafeNonCivilCustodianLabel(input.responsavelRecebedorNome));
+
+      if (preserveAssetPii) {
+        batch.update(doc(services.db, 'pii_records', `pii_inventory_${asset.id}`), {
+          unidadeId: destinoUnitId,
+          provinceId: destProvince,
+          unidadeAncestorIds: destAncestors,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        appendPiiRecordToBatch(services.db, batch, {
+          entityType: 'inventory',
+          entityId: asset.id,
+          unidadeId: destinoUnitId,
+          provinceId: destProvince,
+          unidadeAncestorIds: destAncestors,
+          responsavelNome: realResponsavelNome,
+        });
+      }
 
       batch.set(doc(services.db, 'movements', movementId), {
         tipo: input.tipo,
@@ -324,7 +392,7 @@ export const firestoreMovementRepository: IMovementRepository = {
         unitScopeIds,
         provinceScopeIds,
         ancestorScopeIds,
-        responsavelRecebedorId: input.responsavelRecebedorId || null,
+        responsavelRecebedorId: nextResponsavelId,
         responsavelRecebedorNome: publicResponsavelNome,
         responsavelRecebedorCargo: publicCargoLabel,
         registadoPorUid: actor.uid,
@@ -343,8 +411,8 @@ export const firestoreMovementRepository: IMovementRepository = {
         provinceId: originProvince,
         unidadeAncestorIds: ancestorScopeIds,
         responsavelNome: realResponsavelNome,
-        responsavelCargo: input.responsavelRecebedorCargo.trim(),
-        registadoPorNome: actor.nome,
+        responsavelCargo: realResponsavelCargo,
+        registadoPorNome: realActorNome,
       });
 
       appendAuditToBatch(services.db, batch, {
@@ -369,7 +437,7 @@ export const firestoreMovementRepository: IMovementRepository = {
           bemId: asset.id,
           bemNumeroSerie: asset.numeroSerie,
           unidadeDestinoId: destinoUnitId,
-          responsavelRecebedorId: input.responsavelRecebedorId || null,
+          responsavelRecebedorId: nextResponsavelId,
           docReferencia: input.docReferencia.trim(),
           observacoes: input.observacoes.trim(),
           estadoBemResultante: resultingStatus,

@@ -22,6 +22,7 @@ import {
   type Unit,
 } from '../../types';
 import { inferDefaultBranchType } from '../../utils/unitTopology';
+import { formatUnitOptionLabel, matchesUnitFilter } from '../../utils/unitCode';
 
 interface CentralIncidentsPageProps {
   actor: ActorContext;
@@ -71,8 +72,14 @@ export function CentralIncidentsPage({
   const [categoria, setCategoria] = useState<IncidentCategory>('EXTRAVIO');
   const [severidade, setSeveridade] = useState<IncidentSeverity>('ALTA');
   const [unidadeId, setUnidadeId] = useState(units[0]?.id ?? actor.unidadeId);
+  const [unitFilter, setUnitFilter] = useState('');
   const [assetId, setAssetId] = useState('');
   const [triggerLockdown, setTriggerLockdown] = useState(false);
+
+  const filteredModalUnits = useMemo(
+    () => units.filter((u) => matchesUnitFilter(u, unitFilter)),
+    [unitFilter, units]
+  );
 
   // Resolução
   const [nextEstado, setNextEstado] = useState<IncidentStatus>('EM_CONTENCAO');
@@ -138,7 +145,7 @@ export function CentralIncidentsPage({
           {
             targetType: 'UNIT',
             targetId: targetUnit.id,
-            targetName: `${targetUnit.nome} (${targetUnit.codigo})`,
+            targetName: formatUnitOptionLabel(targetUnit),
             provinceId: targetUnit.provinceId,
             level: 1,
             lockdown: true,
@@ -360,7 +367,7 @@ export function CentralIncidentsPage({
                   <div className="text-sm font-bold text-[#13233D]">{inc.titulo}</div>
                   <div className="text-xs text-slate-600">{inc.descricao}</div>
                   <div className="text-[11px] text-slate-500">
-                    {unit?.nome ?? inc.unidadeId} ({provName}) ·{' '}
+                    {unit ? formatUnitOptionLabel(unit) : inc.unidadeId} ({provName}) ·{' '}
                     {INCIDENT_CATEGORY_LABELS[inc.categoria]} · Reportado por {inc.reportedByNome}
                   </div>
                   {(primaryDilId || techStatus === 'PENDENTE_DIRECCAO' || techStatus === 'ENCAMINHADO') && (
@@ -368,13 +375,17 @@ export function CentralIncidentsPage({
                       {primaryDilId && (
                         <div>
                           <strong>1.ª Diligência:</strong>{' '}
-                          {unitMap.get(primaryDilId)?.nome ?? primaryDilId}
+                          {unitMap.get(primaryDilId)
+                            ? formatUnitOptionLabel(unitMap.get(primaryDilId))
+                            : primaryDilId}
                         </div>
                       )}
                       <div>
                         <strong>Conhecimento Técnico (Só-leitura):</strong>{' '}
                         {techUnitId
-                          ? unitMap.get(techUnitId)?.nome ?? techUnitId
+                          ? unitMap.get(techUnitId)
+                            ? formatUnitOptionLabel(unitMap.get(techUnitId))
+                            : techUnitId
                           : 'Pendente — Direcção Provincial da especialidade não registada'}
                       </div>
                     </div>
@@ -467,14 +478,23 @@ export function CentralIncidentsPage({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
+                {units.length > 5 && (
+                  <input
+                    type="text"
+                    value={unitFilter}
+                    onChange={(e) => setUnitFilter(e.target.value)}
+                    placeholder="Filtrar por código ou nome..."
+                    className="w-full min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-xs mb-1.5"
+                  />
+                )}
                 <select
                   value={unidadeId}
                   onChange={(e) => setUnidadeId(e.target.value)}
                   className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
-                  {units.map((u) => (
+                  {filteredModalUnits.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.nome} ({u.provincia})
+                      {formatUnitOptionLabel(u)} · {u.provincia}
                     </option>
                   ))}
                 </select>
@@ -484,12 +504,13 @@ export function CentralIncidentsPage({
                 <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5 text-[11px] text-sky-950 space-y-1">
                   <div className="font-semibold">Encaminhamento Orgânico Automático</div>
                   <div>
-                    <strong>1.ª Diligência:</strong> {createRoutingPreview.primaryUnit.nome}
+                    <strong>1.ª Diligência:</strong>{' '}
+                    {formatUnitOptionLabel(createRoutingPreview.primaryUnit)}
                   </div>
                   <div>
                     <strong>Conhecimento Técnico ({BRANCH_TYPE_LABELS[createRoutingPreview.branchType]}):</strong>{' '}
                     {createRoutingPreview.technicalUnit
-                      ? createRoutingPreview.technicalUnit.nome
+                      ? formatUnitOptionLabel(createRoutingPreview.technicalUnit)
                       : 'Pendente — Direcção Provincial da especialidade não registada'}
                   </div>
                 </div>

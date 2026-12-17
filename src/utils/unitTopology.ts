@@ -139,6 +139,128 @@ export function buildExtendedAncestorIdsForUnit(
   return Array.from(new Set(ids));
 }
 
+export interface DeriveUnitFormTerritoryInput {
+  tipoUnidade: UnitType;
+  parentUnit: Unit | null;
+  jurisdictionCommandUnit: Unit | null;
+  manualProvinceId: ProvinceId;
+  manualMunicipalityId: string | null;
+  manualCommuneId: string | null;
+  municipalities?: readonly Municipality[];
+  communes?: readonly Commune[];
+}
+
+export interface DerivedUnitFormTerritory {
+  provinceId: ProvinceId;
+  municipalityId: string | null;
+  communeId: string | null;
+  lockProvince: boolean;
+  lockMunicipality: boolean;
+  effectiveJurisdictionCommandId: string | null;
+}
+
+export function deriveUnitFormTerritory(
+  input: DeriveUnitFormTerritoryInput
+): DerivedUnitFormTerritory {
+  const {
+    tipoUnidade,
+    parentUnit,
+    jurisdictionCommandUnit,
+    manualProvinceId,
+    manualMunicipalityId,
+    manualCommuneId,
+    municipalities,
+    communes,
+  } = input;
+
+  const dualAnchored = isDualAnchoredUnitType(tipoUnidade);
+
+  const effectiveJurUnit: Unit | null =
+    dualAnchored && parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL'
+      ? parentUnit
+      : (dualAnchored || tipoUnidade === 'OUTRA_UNIDADE') &&
+          jurisdictionCommandUnit?.tipoUnidade === 'COMANDO_MUNICIPAL'
+        ? jurisdictionCommandUnit
+        : parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL'
+          ? parentUnit
+          : null;
+
+  let effectiveJurisdictionCommandId: string | null = null;
+  if (effectiveJurUnit) {
+    effectiveJurisdictionCommandId = effectiveJurUnit.id;
+  } else if (tipoUnidade === 'POSTO_POLICIAL' && parentUnit?.tipoUnidade === 'ESQUADRA') {
+    effectiveJurisdictionCommandId =
+      parentUnit.jurisdictionCommandId ??
+      parentUnit.delegacaoMunicipalId ??
+      parentUnit.unidadeSuperiorId ??
+      null;
+  } else if (
+    tipoUnidade === 'OUTRA_UNIDADE' &&
+    parentUnit &&
+    isMunicipalJurisdictionUnitType(parentUnit.tipoUnidade)
+  ) {
+    effectiveJurisdictionCommandId =
+      parentUnit.jurisdictionCommandId ?? parentUnit.delegacaoMunicipalId ?? null;
+  }
+
+  let lockProvince = false;
+  let provinceId: ProvinceId = manualProvinceId;
+  if (tipoUnidade !== 'COMANDO_NACIONAL') {
+    if (parentUnit && parentUnit.tipoUnidade !== 'COMANDO_NACIONAL') {
+      lockProvince = true;
+      provinceId = parentUnit.provinceId;
+    } else if (effectiveJurUnit) {
+      lockProvince = true;
+      provinceId = effectiveJurUnit.provinceId;
+    }
+  }
+
+  const parentHasMunicipalScope = Boolean(
+    parentUnit &&
+      (parentUnit.tipoUnidade === 'COMANDO_MUNICIPAL' ||
+        isMunicipalJurisdictionUnitType(parentUnit.tipoUnidade))
+  );
+
+  let lockMunicipality = false;
+  let municipalityId: string | null = null;
+  if (tipoUnidade !== 'COMANDO_MUNICIPAL' && (effectiveJurUnit || parentHasMunicipalScope)) {
+    lockMunicipality = true;
+    municipalityId = effectiveJurUnit?.municipalityId ?? parentUnit?.municipalityId ?? null;
+  } else {
+    lockMunicipality = false;
+    if (manualMunicipalityId) {
+      if (municipalities && municipalities.length > 0) {
+        const mun = municipalities.find((m) => m.id === manualMunicipalityId);
+        municipalityId = mun && mun.provinceId === provinceId ? mun.id : null;
+      } else {
+        municipalityId = manualMunicipalityId;
+      }
+    }
+  }
+
+  let communeId: string | null = null;
+  if (municipalityId && manualCommuneId) {
+    if (communes && communes.length > 0) {
+      const com = communes.find((c) => c.id === manualCommuneId);
+      communeId =
+        com && com.municipalityId === municipalityId && com.provinceId === provinceId
+          ? com.id
+          : null;
+    } else {
+      communeId = manualCommuneId;
+    }
+  }
+
+  return {
+    provinceId,
+    municipalityId,
+    communeId,
+    lockProvince,
+    lockMunicipality,
+    effectiveJurisdictionCommandId,
+  };
+}
+
 export interface UnitTopologyContext {
   unitId?: string;
   parentUnit?: Unit | null;
@@ -167,7 +289,32 @@ export interface ResolvedUnitTopology {
 export interface UnitTopologyValidationResult {
   valid: boolean;
   errors: string[];
+  blockingErrors: string[];
   resolved: ResolvedUnitTopology;
+}
+
+function hasTransitiveCycle(
+  unitId: string,
+  parentUnit: Unit,
+  existingUnits?: readonly Unit[]
+): boolean {
+  if (parentUnit.id === unitId || parentUnit.ancestorIds.includes(unitId)) {
+    return true;
+  }
+  if (!existingUnits || existingUnits.length === 0) {
+    return false;
+  }
+  const byId = new Map(existingUnits.map((u) => [u.id, u]));
+  const visited = new Set<string>([unitId]);
+  let cursor: Unit | undefined = parentUnit;
+  while (cursor) {
+    if (visited.has(cursor.id)) {
+      return true;
+    }
+    visited.add(cursor.id);
+    cursor = cursor.unidadeSuperiorId ? byId.get(cursor.unidadeSuperiorId) : undefined;
+  }
+  return false;
 }
 
 export function resolveAndValidateUnitTopology(
@@ -175,6 +322,15 @@ export function resolveAndValidateUnitTopology(
   ctx: UnitTopologyContext = {}
 ): UnitTopologyValidationResult {
   const errors: string[] = [];
+  const blockingErrors: string[] = [];
+  const addBlockingError = (msg: string) => {
+    errors.push(msg);
+    blockingErrors.push(msg);
+  };
+  const addIncompleteError = (msg: string) => {
+    errors.push(msg);
+  };
+
   const {
     unitId,
     parentUnit = null,
@@ -189,18 +345,45 @@ export function resolveAndValidateUnitTopology(
   const tipoUnidade = input.tipoUnidade;
   const branchType = inferDefaultBranchType(tipoUnidade, input.branchType);
 
+  if (
+    input.jurisdictionCommandId &&
+    input.delegacaoMunicipalId &&
+    input.jurisdictionCommandId !== input.delegacaoMunicipalId
+  ) {
+    addBlockingError('Inconsistência entre jurisdictionCommandId e delegacaoMunicipalId.');
+  }
+
   let resolvedSupId = input.unidadeSuperiorId || null;
   if (unitId && resolvedSupId === unitId) {
-    errors.push('Uma unidade não pode ser superior orgânico de si mesma.');
+    addBlockingError('Uma unidade não pode ser superior orgânico de si mesma.');
   }
   if (resolvedSupId && !parentUnit) {
-    errors.push('Unidade superior seleccionada não foi encontrada.');
+    addBlockingError('Unidade superior seleccionada não foi encontrada.');
   }
-  if (parentUnit && unitId && parentUnit.ancestorIds.includes(unitId)) {
-    errors.push('Ciclo hierárquico detectado: a unidade superior descende desta unidade.');
+  if (parentUnit && unitId && hasTransitiveCycle(unitId, parentUnit, existingUnits)) {
+    addBlockingError('Ciclo hierárquico detectado: a unidade superior descende desta unidade.');
   }
   if (parentUnit && parentUnit.estado === 'Inativa' && input.estado === 'Ativa') {
-    errors.push('Não é possível activar ou subordinar unidade sob um superior inactivo.');
+    addBlockingError('Não é possível activar ou subordinar unidade sob um superior inactivo.');
+  }
+  if (
+    unitId &&
+    jurisdictionCommandUnit &&
+    jurisdictionCommandUnit.id === unitId &&
+    tipoUnidade !== 'COMANDO_MUNICIPAL'
+  ) {
+    addBlockingError('Uma unidade não pode ser âncora territorial de si mesma.');
+  }
+
+  const explicitJurId = input.jurisdictionCommandId ?? input.delegacaoMunicipalId ?? null;
+  if (
+    explicitJurId &&
+    (tipoUnidade === 'COMANDO_NACIONAL' ||
+      tipoUnidade === 'COMANDO_PROVINCIAL' ||
+      tipoUnidade === 'DIRECCAO_PROVINCIAL' ||
+      (tipoUnidade === 'COMANDO_MUNICIPAL' && explicitJurId !== unitId))
+  ) {
+    addBlockingError('Este escalão orgânico não admite âncora de jurisdição municipal distinta.');
   }
 
   let resolvedProvinceId: ProvinceId = normalizeProvinceId(
@@ -215,27 +398,32 @@ export function resolveAndValidateUnitTopology(
 
   if (tipoUnidade === 'COMANDO_NACIONAL') {
     if (resolvedSupId !== null) {
-      errors.push('O Comando Nacional é a raiz orgânica e não pode ter unidade superior.');
+      addBlockingError('O Comando Nacional é a raiz orgânica e não pode ter unidade superior.');
     }
     resolvedSupId = null;
     resolvedJurisdictionId = null;
   } else if (tipoUnidade === 'COMANDO_PROVINCIAL') {
     if (parentUnit && parentUnit.tipoUnidade !== 'COMANDO_NACIONAL') {
-      errors.push('Comando Provincial apenas pode subordinar-se ao Comando Nacional (ou raiz).');
+      addBlockingError('Comando Provincial apenas pode subordinar-se ao Comando Nacional (ou raiz).');
     }
     resolvedJurisdictionId = null;
   } else if (tipoUnidade === 'DIRECCAO_PROVINCIAL') {
-    if (
-      !parentUnit ||
-      (parentUnit.tipoUnidade !== 'COMANDO_NACIONAL' &&
-        parentUnit.tipoUnidade !== 'COMANDO_PROVINCIAL')
+    if (!parentUnit) {
+      if (!resolvedSupId) {
+        addIncompleteError(
+          'Direcção Provincial deve subordinar-se ao Comando Provincial da província ou ao Comando Nacional.'
+        );
+      }
+    } else if (
+      parentUnit.tipoUnidade !== 'COMANDO_NACIONAL' &&
+      parentUnit.tipoUnidade !== 'COMANDO_PROVINCIAL'
     ) {
-      errors.push(
+      addBlockingError(
         'Direcção Provincial deve subordinar-se ao Comando Provincial da província ou ao Comando Nacional.'
       );
     } else if (parentUnit.tipoUnidade === 'COMANDO_PROVINCIAL') {
       if (input.provinceId && input.provinceId !== parentUnit.provinceId) {
-        errors.push(
+        addBlockingError(
           `Direcção Provincial herda obrigatoriamente a província do Comando Provincial (${parentUnit.provincia}).`
         );
       }
@@ -243,9 +431,17 @@ export function resolveAndValidateUnitTopology(
     }
     resolvedJurisdictionId = null;
   } else if (tipoUnidade === 'COMANDO_MUNICIPAL') {
-    if (!parentUnit || parentUnit.tipoUnidade !== 'COMANDO_PROVINCIAL') {
+    if (!parentUnit) {
       if (!allowLegacyCompatibility) {
-        errors.push(
+        if (!resolvedSupId) {
+          addIncompleteError(
+            'Comando / Delegação Municipal deve estar subordinado a um Comando Provincial.'
+          );
+        }
+      }
+    } else if (parentUnit.tipoUnidade !== 'COMANDO_PROVINCIAL') {
+      if (!allowLegacyCompatibility) {
+        addBlockingError(
           'Comando / Delegação Municipal deve estar subordinado a um Comando Provincial.'
         );
       }
@@ -253,37 +449,63 @@ export function resolveAndValidateUnitTopology(
       resolvedProvinceId = parentUnit.provinceId;
     }
     if (!resolvedMunicipalityId) {
-      errors.push('Comando / Delegação Municipal exige a selecção do Município oficial.');
+      addIncompleteError('Comando / Delegação Municipal exige a selecção do Município oficial.');
     }
     resolvedJurisdictionId = null;
   } else if (tipoUnidade === 'ESQUADRA') {
-    if (!parentUnit || parentUnit.tipoUnidade !== 'COMANDO_MUNICIPAL') {
-      errors.push(
+    if (!parentUnit) {
+      if (!resolvedSupId) {
+        addIncompleteError(
+          'Esquadra Policial deve estar obrigatoriamente vinculada a um Comando Municipal.'
+        );
+      }
+    } else if (parentUnit.tipoUnidade !== 'COMANDO_MUNICIPAL') {
+      addBlockingError(
         'Esquadra Policial deve estar obrigatoriamente vinculada a um Comando Municipal.'
       );
     } else {
       resolvedProvinceId = parentUnit.provinceId;
       if (!parentUnit.municipalityId) {
-        errors.push(
+        addBlockingError(
           'O Comando Municipal superior deve ter município atribuído antes de receber Esquadras.'
         );
       } else {
         resolvedMunicipalityId = parentUnit.municipalityId;
       }
+      if (explicitJurId && explicitJurId !== parentUnit.id && !jurisdictionCommandUnit) {
+        addBlockingError('Âncora de jurisdição incompatível com o Comando Municipal superior.');
+      } else if (jurisdictionCommandUnit && jurisdictionCommandUnit.id !== parentUnit.id) {
+        addBlockingError('Âncora de jurisdição deve coincidir com o Comando Municipal superior.');
+      }
       resolvedJurisdictionId = parentUnit.id;
     }
   } else if (tipoUnidade === 'POSTO_POLICIAL') {
     if (!parentUnit) {
-      errors.push(
-        'Posto Policial requer vinculação a uma Esquadra Policial (ou ao Comando Municipal quando não exista Esquadra activa no município).'
-      );
+      if (!resolvedSupId) {
+        addIncompleteError(
+          'Posto Policial requer vinculação a uma Esquadra Policial (ou ao Comando Municipal quando não exista Esquadra activa no município).'
+        );
+      }
     } else if (parentUnit.tipoUnidade === 'ESQUADRA') {
       resolvedProvinceId = parentUnit.provinceId;
       resolvedMunicipalityId = parentUnit.municipalityId ?? resolvedMunicipalityId;
       resolvedJurisdictionId =
-        parentUnit.jurisdictionCommandId ?? parentUnit.unidadeSuperiorId ?? null;
+        parentUnit.jurisdictionCommandId ??
+        parentUnit.delegacaoMunicipalId ??
+        parentUnit.unidadeSuperiorId ??
+        null;
       if (!resolvedJurisdictionId) {
-        errors.push('A Esquadra superior não possui Comando Municipal de jurisdição definido.');
+        addBlockingError('A Esquadra superior não possui Comando Municipal de jurisdição definido.');
+      }
+      if (!resolvedMunicipalityId) {
+        addBlockingError('A Esquadra superior não possui município oficial definido.');
+      }
+      if (
+        explicitJurId &&
+        resolvedJurisdictionId &&
+        explicitJurId !== resolvedJurisdictionId
+      ) {
+        addBlockingError('Âncora de jurisdição incompatível com a Esquadra superior.');
       }
     } else if (parentUnit.tipoUnidade === 'COMANDO_MUNICIPAL') {
       resolvedProvinceId = parentUnit.provinceId;
@@ -291,7 +513,7 @@ export function resolveAndValidateUnitTopology(
       resolvedJurisdictionId = parentUnit.id;
       usedPostoWithoutEsquadraException = true;
       if (!resolvedMunicipalityId) {
-        errors.push('O Comando Municipal seleccionado não tem município definido.');
+        addBlockingError('O Comando Municipal seleccionado não tem município definido.');
       } else if (existingUnits) {
         const activeEsquadras = getActiveEsquadrasInMunicipality(
           resolvedMunicipalityId,
@@ -299,50 +521,64 @@ export function resolveAndValidateUnitTopology(
           unitId
         );
         if (activeEsquadras.length > 0) {
-          errors.push(
+          addBlockingError(
             `Subordinação directa ao Comando Municipal negada: existe(m) ${activeEsquadras.length} Esquadra(s) activa(s) neste município. Vincule o Posto Policial a uma Esquadra.`
           );
         }
       }
     } else {
-      errors.push(
+      addBlockingError(
         'Posto Policial apenas pode subordinar-se a uma Esquadra Policial ou, por excepção, ao Comando Municipal sem Esquadra activa.'
       );
     }
   } else if (isDualAnchoredUnitType(tipoUnidade)) {
     // PROTECCAO_CIVIL e UNIDADE_EXECUTIVA -> Dupla Ancoragem (Decreto Executivo n.º 487/18)
-    if (
-      !parentUnit ||
-      (parentUnit.tipoUnidade !== 'DIRECCAO_PROVINCIAL' &&
-        parentUnit.tipoUnidade !== 'COMANDO_MUNICIPAL')
+    if (!parentUnit) {
+      if (!resolvedSupId) {
+        addIncompleteError(
+          'Unidade de Protecção Civil ou Órgão Executivo exige subordinação superior a uma Direcção Provincial de especialidade ou ao Comando Municipal.'
+        );
+      }
+    } else if (
+      parentUnit.tipoUnidade !== 'DIRECCAO_PROVINCIAL' &&
+      parentUnit.tipoUnidade !== 'COMANDO_MUNICIPAL'
     ) {
-      errors.push(
+      addBlockingError(
         'Unidade de Protecção Civil ou Órgão Executivo exige subordinação superior a uma Direcção Provincial de especialidade ou ao Comando Municipal.'
       );
     }
 
     const effectiveJurUnit =
       jurisdictionCommandUnit ??
-      (parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL' ? parentUnit : null);
+      (parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL' &&
+      (!explicitJurId || explicitJurId === parentUnit.id)
+        ? parentUnit
+        : null);
 
-    if (!effectiveJurUnit || effectiveJurUnit.tipoUnidade !== 'COMANDO_MUNICIPAL') {
-      errors.push(
+    if (explicitJurId && !effectiveJurUnit) {
+      addBlockingError('Delegação / Comando Municipal de jurisdição seleccionado não foi encontrado.');
+    } else if (!effectiveJurUnit) {
+      addIncompleteError(
         'Dupla Ancoragem obrigatória: seleccione a Delegação / Comando Municipal de jurisdição operacional e territorial.'
+      );
+    } else if (effectiveJurUnit.tipoUnidade !== 'COMANDO_MUNICIPAL') {
+      addBlockingError(
+        'A âncora de jurisdição territorial deve ser uma Delegação / Comando Municipal.'
       );
     } else {
       if (effectiveJurUnit.estado === 'Inativa' && input.estado === 'Ativa') {
-        errors.push('A Delegação / Comando Municipal de jurisdição seleccionado está inactivo.');
+        addBlockingError('A Delegação / Comando Municipal de jurisdição seleccionado está inactivo.');
       }
       if (
         parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL' &&
         effectiveJurUnit.id !== parentUnit.id
       ) {
-        errors.push(
+        addBlockingError(
           'Quando integrada directamente no Comando Municipal, a âncora territorial deve coincidir com o mesmo Comando Municipal.'
         );
       }
       if (parentUnit && parentUnit.provinceId !== effectiveJurUnit.provinceId) {
-        errors.push(
+        addBlockingError(
           `Incompatibilidade provincial: a Direcção/Superior (${parentUnit.provincia}) e o Comando Municipal de jurisdição (${effectiveJurUnit.provincia}) pertencem a províncias diferentes.`
         );
       }
@@ -352,14 +588,14 @@ export function resolveAndValidateUnitTopology(
         parentUnit.branchType !== 'DELEGACAO_MININT' &&
         parentUnit.branchType !== branchType
       ) {
-        errors.push(
+        addBlockingError(
           `Especialidade incompatível: a Direcção Provincial superior (${parentUnit.branchType}) difere do ramo técnico (${branchType}).`
         );
       }
 
       resolvedProvinceId = effectiveJurUnit.provinceId;
       if (!effectiveJurUnit.municipalityId) {
-        errors.push('O Comando Municipal de jurisdição deve possuir município oficial associado.');
+        addBlockingError('O Comando Municipal de jurisdição deve possuir município oficial associado.');
       } else {
         resolvedMunicipalityId = effectiveJurUnit.municipalityId;
       }
@@ -367,19 +603,45 @@ export function resolveAndValidateUnitTopology(
     }
   } else if (tipoUnidade === 'OUTRA_UNIDADE') {
     if (parentUnit?.tipoUnidade === 'POSTO_POLICIAL') {
-      errors.push('Um Posto Policial não pode ter unidades subordinadas.');
+      addBlockingError('Um Posto Policial não pode ter unidades subordinadas.');
     }
     if (parentUnit && parentUnit.tipoUnidade !== 'COMANDO_NACIONAL') {
       resolvedProvinceId = parentUnit.provinceId;
     }
     if (parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL') {
-      resolvedMunicipalityId = parentUnit.municipalityId ?? resolvedMunicipalityId;
+      if (parentUnit.municipalityId) {
+        resolvedMunicipalityId = parentUnit.municipalityId;
+      }
       resolvedJurisdictionId = parentUnit.id;
+      if (jurisdictionCommandUnit && jurisdictionCommandUnit.id !== parentUnit.id) {
+        addBlockingError('Âncora de jurisdição incompatível com o Comando Municipal superior.');
+      }
+    } else if (parentUnit && isMunicipalJurisdictionUnitType(parentUnit.tipoUnidade)) {
+      resolvedMunicipalityId = parentUnit.municipalityId ?? resolvedMunicipalityId;
+      resolvedJurisdictionId =
+        parentUnit.jurisdictionCommandId ?? parentUnit.delegacaoMunicipalId ?? null;
+      if (
+        jurisdictionCommandUnit &&
+        (jurisdictionCommandUnit.tipoUnidade !== 'COMANDO_MUNICIPAL' ||
+          jurisdictionCommandUnit.provinceId !== resolvedProvinceId ||
+          (parentUnit.municipalityId &&
+            jurisdictionCommandUnit.municipalityId !== parentUnit.municipalityId))
+      ) {
+        addBlockingError(
+          'O Comando Municipal de jurisdição deve corresponder ao município e província da unidade superior.'
+        );
+      } else if (jurisdictionCommandUnit) {
+        resolvedJurisdictionId = jurisdictionCommandUnit.id;
+      }
+    } else if (explicitJurId && !jurisdictionCommandUnit) {
+      addBlockingError('Delegação / Comando Municipal de jurisdição seleccionado não foi encontrado.');
     } else if (jurisdictionCommandUnit) {
       if (jurisdictionCommandUnit.tipoUnidade !== 'COMANDO_MUNICIPAL') {
-        errors.push('A âncora de jurisdição territorial deve ser um Comando Municipal.');
+        addBlockingError('A âncora de jurisdição territorial deve ser um Comando Municipal.');
       } else if (jurisdictionCommandUnit.provinceId !== resolvedProvinceId) {
-        errors.push('O Comando Municipal de jurisdição deve pertencer à mesma província.');
+        addBlockingError('O Comando Municipal de jurisdição deve pertencer à mesma província.');
+      } else if (jurisdictionCommandUnit.estado === 'Inativa' && input.estado === 'Ativa') {
+        addBlockingError('O Comando Municipal de jurisdição seleccionado está inactivo.');
       } else {
         resolvedJurisdictionId = jurisdictionCommandUnit.id;
         resolvedMunicipalityId = jurisdictionCommandUnit.municipalityId ?? resolvedMunicipalityId;
@@ -391,35 +653,34 @@ export function resolveAndValidateUnitTopology(
     const provExists = provinces.some((p) => p.id === resolvedProvinceId && p.estado !== 'Inativo');
     const provRegistered = provinces.some((p) => p.id === resolvedProvinceId);
     if (!provRegistered) {
-      errors.push(`Província "${resolvedProvinceId}" não consta do catálogo territorial dinâmico.`);
+      addBlockingError(`Província "${resolvedProvinceId}" não consta do catálogo territorial dinâmico.`);
     } else if (!provExists && input.estado === 'Ativa') {
-      errors.push(`A província "${resolvedProvinceId}" encontra-se inactiva no catálogo oficial.`);
+      addBlockingError(`A província "${resolvedProvinceId}" encontra-se inactiva no catálogo oficial.`);
     }
   }
 
   if (resolvedMunicipalityId && municipalities && municipalities.length > 0) {
     const mun = municipalities.find((m) => m.id === resolvedMunicipalityId);
     if (!mun) {
-      errors.push('Município seleccionado não encontrado no catálogo oficial.');
+      addBlockingError('Município seleccionado não encontrado no catálogo oficial.');
     } else if (mun.provinceId !== resolvedProvinceId) {
-      errors.push(
+      addBlockingError(
         `O município ${mun.name} não pertence à província resolvida (${resolvedProvinceId}).`
       );
     } else if (mun.estado === 'Inativo' && input.estado === 'Ativa') {
-      errors.push(`O município ${mun.name} está descontinuado no catálogo oficial.`);
+      addBlockingError(`O município ${mun.name} está descontinuado no catálogo oficial.`);
     }
   }
 
   if (resolvedCommuneId) {
     if (!resolvedMunicipalityId) {
-      resolvedCommuneId = null;
+      addBlockingError('Comuna não pode ser associada sem município oficial.');
     } else if (communes && communes.length > 0) {
       const com = communes.find((c) => c.id === resolvedCommuneId);
       if (!com) {
-        errors.push('Comuna seleccionada não encontrada no catálogo oficial.');
-      } else if (com.municipalityId !== resolvedMunicipalityId) {
-        // Se herdou novo município e a comuna era do antigo, limpa em reparent ou sinaliza erro na criação
-        errors.push(
+        addBlockingError('Comuna seleccionada não encontrada no catálogo oficial.');
+      } else if (com.municipalityId !== resolvedMunicipalityId || com.provinceId !== resolvedProvinceId) {
+        addBlockingError(
           `A comuna ${com.name} não pertence ao município resolvido (${resolvedMunicipalityId}).`
         );
       }
@@ -432,6 +693,7 @@ export function resolveAndValidateUnitTopology(
   return {
     valid: errors.length === 0,
     errors,
+    blockingErrors,
     resolved: {
       provinceId: resolvedProvinceId,
       provincia,
@@ -598,18 +860,24 @@ export function planSubtreeReparent(params: {
     }
 
     let childJurUnit: Unit | null = null;
-    if (isDualAnchoredUnitType(child.tipoUnidade)) {
-      const candidateJurId =
-        updatedParent.tipoUnidade === 'COMANDO_MUNICIPAL'
-          ? updatedParent.id
-          : child.jurisdictionCommandId ?? null;
+    if (updatedParent.tipoUnidade === 'COMANDO_MUNICIPAL') {
+      childJurUnit = updatedParent;
+    } else if (
+      updatedParent.tipoUnidade === 'ESQUADRA' ||
+      isMunicipalJurisdictionUnitType(updatedParent.tipoUnidade)
+    ) {
+      const inheritedJurId =
+        updatedParent.jurisdictionCommandId ?? updatedParent.delegacaoMunicipalId ?? null;
+      childJurUnit = inheritedJurId ? workingMap.get(inheritedJurId) ?? null : null;
+    } else if (isDualAnchoredUnitType(child.tipoUnidade)) {
+      const candidateJurId = child.jurisdictionCommandId ?? child.delegacaoMunicipalId ?? null;
       childJurUnit = candidateJurId ? workingMap.get(candidateJurId) ?? null : null;
-    } else if (child.jurisdictionCommandId && updatedParent.tipoUnidade !== 'COMANDO_MUNICIPAL') {
-      childJurUnit = workingMap.get(child.jurisdictionCommandId) ?? null;
     }
 
     const nextMunId =
-      updatedParent.tipoUnidade === 'COMANDO_MUNICIPAL' || updatedParent.tipoUnidade === 'ESQUADRA'
+      updatedParent.tipoUnidade === 'COMANDO_MUNICIPAL' ||
+      updatedParent.tipoUnidade === 'ESQUADRA' ||
+      isMunicipalJurisdictionUnitType(updatedParent.tipoUnidade)
         ? updatedParent.municipalityId
         : childJurUnit?.municipalityId ?? child.municipalityId;
 

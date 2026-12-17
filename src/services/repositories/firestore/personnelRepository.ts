@@ -102,16 +102,39 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
       );
     }
 
+    let disposed = false;
+    let fatalEmitted = false;
     let primaryItems: Personnel[] = [];
     let legacyAnchorItems: Personnel[] = [];
+    let unsubPrimary = () => {};
+    let unsubLegacy = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubPrimary();
+      unsubLegacy();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const map = new Map<string, Personnel>();
       for (const item of legacyAnchorItems) map.set(item.id, item);
       for (const item of primaryItems) map.set(item.id, item);
       cb.onData(
         Array.from(map.values()).sort((a, b) => a.nomeCompleto.localeCompare(b.nomeCompleto, 'pt'))
       );
+    };
+
+    const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
+      } catch (wrapped) {
+        cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     };
 
     const primaryQuery =
@@ -129,7 +152,7 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
 
     const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('nomeCompleto', 'asc'));
 
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -138,16 +161,10 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         );
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    const unsubLegacy = onSnapshot(
+    unsubLegacy = onSnapshot(
       legacyQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -156,26 +173,21 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
         );
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'personnel', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    return () => {
-      unsubPrimary();
-      unsubLegacy();
-    };
+    return cleanup;
   },
 
   async create(
     input: CreatePersonnelInput,
     actor: ActorContext,
-    unit?: Unit | null
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
   ): Promise<string> {
+    if (isAuditorRole(actor.role) || options?.canViewPii === false) {
+      throw new Error('Gestão nominal bloqueada pela política de sigilo PII deste sector.');
+    }
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
 
@@ -223,8 +235,12 @@ export const firestorePersonnelRepository: IPersonnelRepository = {
   async update(
     input: UpdatePersonnelInput,
     actor: ActorContext,
-    unit?: Unit | null
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
   ): Promise<void> {
+    if (isAuditorRole(actor.role) || options?.canViewPii === false) {
+      throw new Error('Gestão nominal bloqueada pela política de sigilo PII deste sector.');
+    }
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
 

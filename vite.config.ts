@@ -17,7 +17,10 @@ function resolveBuildVersion(): string {
   return `b${Date.now().toString(36)}`;
 }
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  if (command === 'build') {
+    process.env.NODE_ENV = 'production';
+  }
   const buildVersion = resolveBuildVersion();
   const buildManifestJson = JSON.stringify({
     version: buildVersion,
@@ -29,6 +32,27 @@ export default defineConfig(() => {
       __SINCRA_BUILD_VERSION__: JSON.stringify(buildVersion),
     },
     plugins: [
+      {
+        name: 'sincra-strip-dev-sandbox',
+        apply: 'build',
+        enforce: 'pre',
+        resolveId(source: string) {
+          const normalized = source.replace(/\\/g, '/');
+          if (
+            normalized.includes('dev/devSandboxRepository') ||
+            normalized.includes('dev/DevSandboxSwitcher')
+          ) {
+            return '\0virtual:sincra-dev-noop';
+          }
+          return null;
+        },
+        load(id: string) {
+          if (id === '\0virtual:sincra-dev-noop') {
+            return 'export {};';
+          }
+          return null;
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({

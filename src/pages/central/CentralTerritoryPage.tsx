@@ -28,6 +28,7 @@ import {
   type Unit,
   type UnitType,
 } from '../../types';
+import { formatUnitOptionLabel, getUnitCode, matchesUnitFilter } from '../../utils/unitCode';
 
 interface CentralTerritoryPageProps {
   actor: ActorContext;
@@ -88,12 +89,7 @@ export function CentralTerritoryPage({
       if (unitTypeFilter !== 'ALL' && u.tipoUnidade !== unitTypeFilter) return false;
       if (!q) return true;
       const munName = u.municipalityId ? munMap.get(u.municipalityId)?.toLowerCase() ?? '' : '';
-      return (
-        u.nome.toLowerCase().includes(q) ||
-        u.codigo.toLowerCase().includes(q) ||
-        u.provincia.toLowerCase().includes(q) ||
-        munName.includes(q)
-      );
+      return matchesUnitFilter(u, search) || munName.includes(q);
     });
   }, [munMap, search, selectedProvinceFilter, unitTypeFilter, units]);
 
@@ -109,6 +105,7 @@ export function CentralTerritoryPage({
     () =>
       units.filter(
         (u) =>
+          !u.unitCode ||
           u.needsTerritorialMigration ||
           !u.tipoUnidade ||
           (u.unidadeSuperiorId && u.ancestorIds.length === 0)
@@ -391,7 +388,7 @@ export function CentralTerritoryPage({
                 Ficha Territorial Nacional
               </div>
               <h2 className="text-base font-bold text-[#13233D] truncate mt-0.5">
-                {selectedUnit ? selectedUnit.nome : 'Nenhuma unidade seleccionada'}
+                {selectedUnit ? formatUnitOptionLabel(selectedUnit) : 'Nenhuma unidade seleccionada'}
               </h2>
             </div>
             {selectedUnit && (
@@ -422,10 +419,15 @@ export function CentralTerritoryPage({
             <div className="space-y-2.5 text-sm">
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="rounded-lg bg-slate-50 p-2.5">
-                  <div className="text-[11px] text-slate-500">Código</div>
+                  <div className="text-[11px] text-slate-500">Código Orgânico (Imutável)</div>
                   <div className="font-mono text-xs font-semibold text-[#13233D]">
-                    {selectedUnit.codigo}
+                    {getUnitCode(selectedUnit)}
                   </div>
+                  {selectedUnit.codigo && selectedUnit.codigo !== getUnitCode(selectedUnit) && (
+                    <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                      Sigla: {selectedUnit.codigo}
+                    </div>
+                  )}
                 </div>
                 <div className="rounded-lg bg-slate-50 p-2.5">
                   <div className="text-[11px] text-slate-500">Tipologia</div>
@@ -469,8 +471,9 @@ export function CentralTerritoryPage({
                   <span className="text-slate-500">Unidade Superior:</span>
                   <span className="font-medium text-[#13233D] truncate">
                     {selectedUnit.unidadeSuperiorId
-                      ? unitMap.get(selectedUnit.unidadeSuperiorId)?.nome ??
-                        selectedUnit.unidadeSuperiorId
+                      ? unitMap.get(selectedUnit.unidadeSuperiorId)
+                        ? formatUnitOptionLabel(unitMap.get(selectedUnit.unidadeSuperiorId)!)
+                        : selectedUnit.unidadeSuperiorId
                       : 'Topo da Hierarquia'}
                   </span>
                 </div>
@@ -478,13 +481,14 @@ export function CentralTerritoryPage({
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-500">Delegação Municipal:</span>
                     <span className="font-medium text-[#13233D] truncate">
-                      {unitMap.get(
-                        selectedUnit.jurisdictionCommandId ??
+                      {(() => {
+                        const jId =
+                          selectedUnit.jurisdictionCommandId ??
                           selectedUnit.delegacaoMunicipalId ??
-                          ''
-                      )?.nome ??
-                        selectedUnit.jurisdictionCommandId ??
-                        selectedUnit.delegacaoMunicipalId}
+                          '';
+                        const jUnit = unitMap.get(jId);
+                        return jUnit ? formatUnitOptionLabel(jUnit) : jId;
+                      })()}
                     </span>
                   </div>
                 )}
@@ -523,9 +527,11 @@ export function CentralTerritoryPage({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="font-semibold text-sm text-[#13233D] break-words">{u.nome}</div>
+                <div className="font-semibold text-sm text-[#13233D] break-words">
+                  {formatUnitOptionLabel(u)}
+                </div>
                 <div className="text-xs text-slate-500">
-                  <span className="font-mono">{u.codigo}</span> ·{' '}
+                  <span className="font-mono">{getUnitCode(u)}</span> ·{' '}
                   {getProvinceById(u.provinceId, sourceProvinces)?.name ?? u.provincia}
                 </div>
               </div>
@@ -548,8 +554,8 @@ export function CentralTerritoryPage({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 text-xs font-semibold text-[#13233D]">
-              <th className="py-3 px-4 whitespace-nowrap">Nome</th>
-              <th className="py-3 px-4 whitespace-nowrap">Código</th>
+              <th className="py-3 px-4 whitespace-nowrap">Unidade</th>
+              <th className="py-3 px-4 whitespace-nowrap">Código Orgânico</th>
               <th className="py-3 px-4 whitespace-nowrap">Tipologia</th>
               <th className="py-3 px-4 whitespace-nowrap">Província / Município</th>
               <th className="py-3 px-4 whitespace-nowrap">Unidade Superior</th>
@@ -568,7 +574,9 @@ export function CentralTerritoryPage({
                 }`}
               >
                 <td className="py-3 px-4 whitespace-nowrap font-medium">{u.nome}</td>
-                <td className="py-3 px-4 font-mono text-xs whitespace-nowrap">{u.codigo}</td>
+                <td className="py-3 px-4 font-mono text-xs whitespace-nowrap font-semibold text-[#13233D]">
+                  {getUnitCode(u)}
+                </td>
                 <td className="py-3 px-4 whitespace-nowrap text-xs">
                   {UNIT_TYPE_LABELS[u.tipoUnidade]}
                 </td>
@@ -578,8 +586,10 @@ export function CentralTerritoryPage({
                     ? ` · ${munMap.get(u.municipalityId)}`
                     : ''}
                 </td>
-                <td className="py-3 px-4 whitespace-nowrap">
-                  {u.unidadeSuperiorId ? unitMap.get(u.unidadeSuperiorId)?.nome ?? '—' : '—'}
+                <td className="py-3 px-4 whitespace-nowrap text-xs">
+                  {u.unidadeSuperiorId && unitMap.get(u.unidadeSuperiorId)
+                    ? formatUnitOptionLabel(unitMap.get(u.unidadeSuperiorId)!)
+                    : '—'}
                 </td>
                 <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{u.estado}</td>
                 <td className="py-3 px-4 whitespace-nowrap">

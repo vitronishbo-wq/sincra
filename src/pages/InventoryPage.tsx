@@ -1,26 +1,40 @@
 import { Plus, Search, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
+import {
+  TargetResponsiblePicker,
+  resolveTargetResponsiblePayload,
+} from '../components/TargetResponsiblePicker';
+import { UnitInlinePicker } from '../components/UnitInlinePicker';
 import { getRepositories } from '../services/repositories';
 import {
   ASSET_STATUSES,
   type ActorContext,
   type Asset,
   type AssetStatus,
+  type Municipality,
   type Personnel,
   type SectorCapabilities,
   type Unit,
 } from '../types';
 import { buildInventoryCsv, downloadCsvFile } from '../utils/csv';
-import { maskPersonName } from '../utils/masking';
+import {
+  containsExplicitNipPattern,
+  formatOperationalCustodianLabel,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+} from '../utils/masking';
 import { canManageUnits, canWriteInventory } from '../utils/permissions';
+import { formatUnitOptionLabel } from '../utils/unitCode';
 
 interface InventoryPageProps {
   actor: ActorContext;
   assets: Asset[];
   units: Unit[];
+  municipalities?: Municipality[];
   personnel: Personnel[];
   capabilities: SectorCapabilities;
+  isOnline?: boolean;
   onError: (err: unknown) => void;
 }
 
@@ -28,14 +42,19 @@ export function InventoryPage({
   actor,
   assets,
   units,
+  municipalities,
   personnel,
   capabilities,
+  isOnline,
   onError,
 }: InventoryPageProps) {
   const repos = getRepositories();
   const canCreate = canWriteInventory(actor.role) && capabilities.canCreateAssets;
   const canEdit = canWriteInventory(actor.role) && capabilities.canEditAssets;
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+  const unitMap = useMemo(
+    () => new Map(units.map((u) => [u.id, formatUnitOptionLabel(u)])),
+    [units]
+  );
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -52,8 +71,11 @@ export function InventoryPage({
   const [dataAquisicao, setDataAquisicao] = useState(new Date().toISOString().slice(0, 10));
   const [unidadeId, setUnidadeId] = useState(actor.unidadeId);
   const [responsavelId, setResponsavelId] = useState<string>('');
+  const [responsavelNomeInput, setResponsavelNomeInput] = useState<string>('');
   const [estado, setEstado] = useState<AssetStatus>('Em Arrecadação');
   const [observacoes, setObservacoes] = useState('');
+
+  const piiAllowed = capabilities.canViewPii && !isAuditorRole(actor.role);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -61,14 +83,24 @@ export function InventoryPage({
       if (statusFilter !== 'ALL' && a.estado !== statusFilter) return false;
       if (unitFilter !== 'ALL' && a.unidadeId !== unitFilter) return false;
       if (!q) return true;
-      return (
+      const unitLabel = (unitMap.get(a.unidadeId) ?? a.unidadeId).toLowerCase();
+      const opRef = a.responsavelAtualId
+        ? getPersonnelOperationalCodename(a.responsavelAtualId).toLowerCase()
+        : '';
+      const baseMatch =
         a.numeroSerie.toLowerCase().includes(q) ||
         a.categoria.toLowerCase().includes(q) ||
         a.marca.toLowerCase().includes(q) ||
-        a.modelo.toLowerCase().includes(q)
-      );
+        a.modelo.toLowerCase().includes(q) ||
+        unitLabel.includes(q) ||
+        (opRef && opRef.includes(q));
+      if (baseMatch) return true;
+      if (piiAllowed) {
+        return a.responsavelAtualNome.toLowerCase().includes(q);
+      }
+      return false;
     });
-  }, [assets, search, statusFilter, unitFilter]);
+  }, [assets, piiAllowed, search, statusFilter, unitFilter, unitMap]);
 
   const openCreate = () => {
     if (!canCreate) return;
@@ -80,6 +112,7 @@ export function InventoryPage({
     setDataAquisicao(new Date().toISOString().slice(0, 10));
     setUnidadeId(actor.unidadeId);
     setResponsavelId('');
+    setResponsavelNomeInput('');
     setEstado('Em Arrecadação');
     setObservacoes('');
     setModalOpen(true);
@@ -94,7 +127,21 @@ export function InventoryPage({
     setModelo(asset.modelo);
     setDataAquisicao(asset.dataAquisicao);
     setUnidadeId(asset.unidadeId);
-    setResponsavelId(asset.responsavelAtualId ?? '');
+    if (!capabilities.canViewPii) {
+      setResponsavelId(asset.responsavelAtualId ?? '');
+      setResponsavelNomeInput(
+        asset.responsavelAtualId ? getPersonnelOperationalCodename(asset.responsavelAtualId) : ''
+      );
+    } else {
+      setResponsavelId(asset.responsavelAtualId ?? '');
+      setResponsavelNomeInput(
+        asset.responsavelAtualNome &&
+          asset.responsavelAtualNome !== 'Arrecadação' &&
+          asset.responsavelAtualNome !== 'Abatido'
+          ? asset.responsavelAtualNome
+          : ''
+      );
+    }
     setEstado(asset.estado);
     setObservacoes(asset.observacoes);
     setModalOpen(true);
@@ -104,11 +151,38 @@ export function InventoryPage({
     e.preventDefault();
     if (editing ? !canEdit : !canCreate) return;
 
-    const chosenPerson = capabilities.canViewPii
-      ? personnel.find((p) => p.id === responsavelId)
-      : undefined;
     const effectiveUnitId = actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId;
     const selectedUnit = units.find((u) => u.id === effectiveUnitId) ?? null;
+
+    if (!piiAllowed && containsExplicitNipPattern(observacoes)) {
+      onError('Não é permitido registar NIP ou identificadores civis sem autorização PII.');
+      return;
+    }
+
+    let nextRespId: string | null = null;
+    let nextRespNome = 'Arrecadação';
+    if (estado === 'Em Arrecadação') {
+      nextRespId = null;
+      nextRespNome = 'Arrecadação';
+    } else if (estado === 'Abatido') {
+      nextRespId = null;
+      nextRespNome = 'Abatido';
+    } else {
+      const resolved = resolveTargetResponsiblePayload({
+        targetValue: responsavelNomeInput,
+        selectedPersonId: responsavelId || null,
+        personnel,
+        units,
+        canViewPii: piiAllowed,
+      });
+      nextRespId = resolved.responsavelRecebedorId;
+      nextRespNome = resolved.responsavelRecebedorNome || 'Arrecadação';
+      if (editing && !piiAllowed && !nextRespId && editing.responsavelAtualId) {
+        nextRespId = editing.responsavelAtualId;
+        nextRespNome = getPersonnelOperationalCodename(editing.responsavelAtualId);
+      }
+    }
+
     setSubmitting(true);
     try {
       const payload = {
@@ -118,16 +192,20 @@ export function InventoryPage({
         modelo,
         dataAquisicao,
         unidadeId: effectiveUnitId,
-        responsavelAtualId: chosenPerson ? chosenPerson.id : null,
-        responsavelAtualNome: chosenPerson ? chosenPerson.nomeCompleto : 'Arrecadação',
+        responsavelAtualId: nextRespId,
+        responsavelAtualNome: nextRespNome,
         estado,
         observacoes,
       };
 
       if (editing) {
-        await repos.inventory.update({ ...payload, id: editing.id }, actor, selectedUnit);
+        await repos.inventory.update({ ...payload, id: editing.id }, actor, selectedUnit, {
+          canViewPii: capabilities.canViewPii,
+        });
       } else {
-        await repos.inventory.create(payload, actor, selectedUnit);
+        await repos.inventory.create(payload, actor, selectedUnit, {
+          canViewPii: capabilities.canViewPii,
+        });
       }
       setModalOpen(false);
     } catch (err) {
@@ -156,7 +234,11 @@ export function InventoryPage({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Pesquisar Nº Série, Marca..."
+              placeholder={
+                piiAllowed
+                  ? 'Pesquisar Nº Série, Marca, Responsável...'
+                  : 'Pesquisar Nº Série, Marca, OP-...'
+              }
               className="w-full min-h-[42px] rounded-lg border border-slate-300 pl-9 pr-3 text-sm"
             />
           </div>
@@ -176,19 +258,17 @@ export function InventoryPage({
           </select>
 
           {actor.scopeMode !== 'EXACT' && (
-            <select
-              value={unitFilter}
-              onChange={(e) => setUnitFilter(e.target.value)}
-              aria-label="Filtrar Unidade"
-              className="min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm bg-white"
-            >
-              <option value="ALL">Todas Unidades</option>
-              {units.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.nome}
-                </option>
-              ))}
-            </select>
+            <div className="min-w-0 sm:min-w-[270px]">
+              <UnitInlinePicker
+                value={unitFilter}
+                onChange={setUnitFilter}
+                units={units}
+                municipalities={municipalities}
+                isOnline={isOnline}
+                emptyOption={{ value: 'ALL', label: 'Todas Unidades' }}
+                ariaLabel="Filtrar Unidade"
+              />
+            </div>
           )}
         </div>
 
@@ -252,7 +332,12 @@ export function InventoryPage({
                     {unitMap.get(a.unidadeId) ?? a.unidadeId}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap">
-                    {maskPersonName(a.responsavelAtualNome, actor.role, capabilities.canViewPii)}
+                    {formatOperationalCustodianLabel(
+                      a.responsavelAtualNome,
+                      a.responsavelAtualId,
+                      actor.role,
+                      capabilities.canViewPii
+                    )}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{a.estado}</td>
                   <td className="py-3 px-4 whitespace-nowrap">
@@ -371,48 +456,40 @@ export function InventoryPage({
                     className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm disabled:bg-slate-50"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
-                  <select
+                  <UnitInlinePicker
                     value={actor.scopeMode === 'EXACT' ? actor.unidadeId : unidadeId}
+                    onChange={setUnidadeId}
+                    units={units}
+                    municipalities={municipalities}
+                    isOnline={isOnline}
                     disabled={actor.scopeMode === 'EXACT'}
-                    onChange={(e) => setUnidadeId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-                  >
-                    {units.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.nome}
-                      </option>
-                    ))}
-                  </select>
+                    ariaLabel="Unidade"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Responsável
                   </label>
-                  <select
-                    value={responsavelId}
-                    disabled={!capabilities.canViewPii}
-                    onChange={(e) => setResponsavelId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-                  >
-                    <option value="">Arrecadação</option>
-                    {capabilities.canViewPii &&
-                      personnel
-                        .filter((p) => p.estado === 'Ativo')
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.nomeCompleto}
-                          </option>
-                        ))}
-                  </select>
+                  <TargetResponsiblePicker
+                    value={responsavelNomeInput}
+                    selectedPersonId={responsavelId || null}
+                    onChange={({ value, personId }) => {
+                      setResponsavelNomeInput(value);
+                      setResponsavelId(personId ?? '');
+                    }}
+                    personnel={personnel}
+                    units={units}
+                    canViewPii={capabilities.canViewPii}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
                   <select
                     value={estado}
                     onChange={(e) => setEstado(e.target.value as AssetStatus)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
                     {ASSET_STATUSES.map((s) => (
                       <option key={s} value={s}>

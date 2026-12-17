@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatReadableSyncError } from '../services/firebase/errors';
+import { formatReadableSyncError, logFirestoreErrorOnce } from '../services/firebase/errors';
 import {
   CONTINGENCY_UPDATED_EVENT,
   dismissAnalyzedContingencyEntry,
@@ -9,7 +9,12 @@ import {
   removeSyncedContingencyEntry,
   type ContingencyEntry,
 } from '../services/offline/contingencyQueue';
-import { OFFICIAL_PROVINCES_SEED } from '../data/angolaGeography';
+import {
+  OFFICIAL_COMMUNES_SEED,
+  OFFICIAL_MUNICIPALITIES_SEED,
+  OFFICIAL_PROVINCES_SEED,
+  TERRITORIAL_SEED_VERSION,
+} from '../data/angolaGeography';
 import { getRepositories } from '../services/repositories';
 import type {
   ActorContext,
@@ -17,6 +22,7 @@ import type {
   Asset,
   AuditLog,
   Commune,
+  CredentialPublicKeyRecord,
   IncidentRouting,
   Movement,
   Municipality,
@@ -25,6 +31,8 @@ import type {
   PiiRecord,
   Province,
   RepositoryScope,
+  RevocationConfig,
+  RevocationListEntry,
   SectorCapabilities,
   SecurityIncident,
   SecurityPolicy,
@@ -36,12 +44,21 @@ import {
   projectAssetForActor,
   projectAuditLogForActor,
   projectMovementForActor,
+  projectPersonnelForActor,
+  projectUserForActor,
 } from '../utils/masking';
 import {
   canManageTerritorialCatalog,
-  canManageUsers,
+  canReadUsersScope,
   evaluateEffectiveCapabilities,
 } from '../utils/permissions';
+import {
+  buildTerritorialCatalogTelemetry,
+  isOfflineOrUnavailableError,
+  isPermissionDeniedError,
+  resolveCatalogResourceState,
+  type TerritorialCatalogTelemetry,
+} from '../utils/territorialCatalogState';
 import { useOnlineStatus } from './useOnlineStatus';
 
 export interface SincraDataState {
@@ -49,6 +66,7 @@ export interface SincraDataState {
   provinces: Province[];
   municipalities: Municipality[];
   communes: Commune[];
+  catalogStatus: TerritorialCatalogTelemetry;
   catalogLogs: TerritorialCatalogLog[];
   securityPolicies: SecurityPolicy[];
   incidents: SecurityIncident[];
@@ -59,7 +77,12 @@ export interface SincraDataState {
   assets: Asset[];
   movements: Movement[];
   auditLogs: AuditLog[];
+  credentialPublicKeys: CredentialPublicKeyRecord[];
+  revocationList: RevocationListEntry[];
+  revocationConfig: RevocationConfig;
   loading: boolean;
+  policiesLoaded: boolean;
+  policiesRestricted: boolean;
   syncError: string | null;
   clearSyncError: () => void;
   reportError: (err: unknown) => void;
@@ -79,65 +102,162 @@ export function useSincraData(
 
   const [units, setUnits] = useState<Unit[]>([]);
   const [rawProvinces, setRawProvinces] = useState<Province[]>([]);
-  const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
-  const [communes, setCommunes] = useState<Commune[]>([]);
+  const [rawMunicipalities, setRawMunicipalities] = useState<Municipality[]>([]);
+  const [rawCommunes, setRawCommunes] = useState<Commune[]>([]);
+  const [catalogErrors, setCatalogErrors] = useState<{
+    provinces: Error | null;
+    municipalities: Error | null;
+    communes: Error | null;
+  }>({
+    provinces: null,
+    municipalities: null,
+    communes: null,
+  });
   const [catalogLogs, setCatalogLogs] = useState<TerritorialCatalogLog[]>([]);
   const [securityPolicies, setSecurityPolicies] = useState<SecurityPolicy[]>([]);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
   const [incidentRoutings, setIncidentRoutings] = useState<IncidentRouting[]>([]);
-  const [personnel, setPersonnel] = useState<Personnel[]>([]);
-  const [users, setUsers] = useState<AppUser[]>([]);
+  const [rawPersonnel, setRawPersonnel] = useState<Personnel[]>([]);
+  const [rawUsers, setRawUsers] = useState<AppUser[]>([]);
   const [rawAssets, setRawAssets] = useState<Asset[]>([]);
   const [rawMovements, setRawMovements] = useState<Movement[]>([]);
   const [rawAuditLogs, setRawAuditLogs] = useState<AuditLog[]>([]);
   const [piiRecords, setPiiRecords] = useState<PiiRecord[]>([]);
+  const [credentialPublicKeys, setCredentialPublicKeys] = useState<CredentialPublicKeyRecord[]>([]);
+  const [revocationList, setRevocationList] = useState<RevocationListEntry[]>([]);
+  const [revocationConfig, setRevocationConfig] = useState<RevocationConfig>({
+    id: 'global',
+    standardMaxAgeHours: 24,
+    remoteMaxAgeHours: 72,
+    updatedByUid: 'system',
+    updatedAt: new Date(0).toISOString(),
+  });
   const [contingencyEntries, setContingencyEntries] = useState<ContingencyEntry[]>(() =>
     actor ? readContingencyQueue(actor.uid) : []
   );
   const [loading, setLoading] = useState(Boolean(actor));
+  const [policiesLoaded, setPoliciesLoaded] = useState(false);
+  const [policiesRestricted, setPoliciesRestricted] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const prevPendingAssetIdsRef = useRef<Set<string>>(new Set());
   const prevPendingMovementsRef = useRef<Map<string, Movement>>(new Map());
+  const catalogFallbackLockedRef = useRef<{
+    actorUid: string | null;
+    municipalities: Error | null;
+    communes: Error | null;
+  }>({
+    actorUid: null,
+    municipalities: null,
+    communes: null,
+  });
+  const permissionDeniedLatchRef = useRef<{
+    actorUid: string | null;
+    keys: Set<string>;
+  }>({
+    actorUid: null,
+    keys: new Set(),
+  });
+
+  const actorUid = actor?.uid ?? null;
+  const actorRole = actor?.role ?? null;
+  const actorRawRole = actor?.rawRole ?? null;
+  const actorUnidadeId = actor?.unidadeId ?? null;
+  const actorScopeType = actor?.scopeType ?? null;
+  const actorScopeMode = actor?.scopeMode ?? null;
+  const actorScopeUnitId = actor?.scopeUnitId ?? null;
+  const actorProvinceIdsKey = actor?.provinceIds.join(',') ?? '';
+
+  const stableScope = useMemo<RepositoryScope | null>(() => {
+    if (!actorUid || !actorRole || !actorUnidadeId || !actorScopeType || !actorScopeMode) {
+      return null;
+    }
+    return {
+      role: actorRole,
+      unidadeId: actorUnidadeId,
+      scopeType: actorScopeType,
+      scopeMode: actorScopeMode,
+      scopeUnitId: actorScopeUnitId,
+      provinceIds: actorProvinceIdsKey
+        ? (actorProvinceIdsKey.split(',') as ActorContext['provinceIds'])
+        : [],
+    };
+  }, [
+    actorProvinceIdsKey,
+    actorRole,
+    actorScopeMode,
+    actorScopeType,
+    actorScopeUnitId,
+    actorUid,
+    actorUnidadeId,
+  ]);
+
+  const canSubscribeCatalogLogs =
+    mode === 'central' &&
+    actorRole !== null &&
+    actorScopeMode !== null &&
+    actorScopeType !== null &&
+    canManageTerritorialCatalog({
+      role: actorRole,
+      scopeMode: actorScopeMode,
+      scopeType: actorScopeType,
+    });
+
+  const canSubscribeUsers =
+    actorRole !== null &&
+    actorRawRole !== null &&
+    actorScopeMode !== null &&
+    canReadUsersScope({
+      role: actorRole,
+      rawRole: actorRawRole,
+      scopeMode: actorScopeMode,
+    });
 
   useEffect(() => {
-    if (!actor) {
+    if (!actorUid || !stableScope) {
       setUnits([]);
       setRawProvinces([]);
-      setMunicipalities([]);
-      setCommunes([]);
+      setRawMunicipalities([]);
+      setRawCommunes([]);
+      setCatalogErrors({ provinces: null, municipalities: null, communes: null });
       setCatalogLogs([]);
       setSecurityPolicies([]);
       setIncidents([]);
       setIncidentRoutings([]);
-      setPersonnel([]);
-      setUsers([]);
+      setRawPersonnel([]);
+      setRawUsers([]);
       setRawAssets([]);
       setRawMovements([]);
       setRawAuditLogs([]);
       setPiiRecords([]);
+      setPoliciesLoaded(false);
+      setPoliciesRestricted(false);
+      setCredentialPublicKeys([]);
+      setRevocationList([]);
       setContingencyEntries([]);
       prevPendingAssetIdsRef.current.clear();
       prevPendingMovementsRef.current.clear();
+      permissionDeniedLatchRef.current = { actorUid: null, keys: new Set() };
       setLoading(false);
       return;
     }
-    setContingencyEntries(readContingencyQueue(actor.uid));
-    const refreshQueue = () => setContingencyEntries(readContingencyQueue(actor.uid));
+
+    if (permissionDeniedLatchRef.current.actorUid !== actorUid) {
+      permissionDeniedLatchRef.current = { actorUid, keys: new Set() };
+    }
+
+    setPoliciesLoaded(false);
+    setPoliciesRestricted(false);
+    setContingencyEntries(readContingencyQueue(actorUid));
+    const refreshQueue = () => setContingencyEntries(readContingencyQueue(actorUid));
     if (typeof window !== 'undefined') {
       window.addEventListener(CONTINGENCY_UPDATED_EVENT, refreshQueue);
       window.addEventListener('storage', refreshQueue);
     }
 
     setLoading(true);
-    const scope: RepositoryScope = {
-      role: actor.role,
-      unidadeId: actor.unidadeId,
-      scopeType: actor.scopeType,
-      scopeMode: actor.scopeMode,
-      scopeUnitId: actor.scopeUnitId,
-      provinceIds: actor.provinceIds,
-    };
+    const scope = stableScope;
+    let active = true;
 
     let loadedFlags = {
       units: false,
@@ -147,6 +267,7 @@ export function useSincraData(
     };
 
     const markLoaded = (key: keyof typeof loadedFlags) => {
+      if (!active) return;
       loadedFlags = { ...loadedFlags, [key]: true };
       if (loadedFlags.units && loadedFlags.assets && loadedFlags.movements && loadedFlags.audit) {
         setLoading(false);
@@ -154,142 +275,330 @@ export function useSincraData(
     };
 
     const handleSubError = (err: Error) => {
+      if (!active) return;
+      logFirestoreErrorOnce(err);
       setSyncError(formatReadableSyncError(err));
       setLoading(false);
     };
 
     const unsubs: (() => void)[] = [];
 
-    unsubs.push(
-      repos.units.subscribe(scope, {
-        onData: (items) => {
-          setUnits(items);
-          markLoaded('units');
-        },
-        onError: handleSubError,
-      })
+    const subscribeLatched = (
+      latchKey: string,
+      register: (onErrorWrapped: (err: Error) => void) => () => void,
+      onError: (err: Error) => void,
+      onAlreadyLatched?: () => void
+    ) => {
+      if (permissionDeniedLatchRef.current.keys.has(latchKey)) {
+        onAlreadyLatched?.();
+        return;
+      }
+      let disposed = false;
+      let immediateDenied = false;
+      let unsub: (() => void) | null = null;
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        if (unsub) {
+          const fn = unsub;
+          unsub = null;
+          fn();
+        }
+      };
+      unsub = register((err: Error) => {
+        if (disposed) return;
+        if (isPermissionDeniedError(err)) {
+          permissionDeniedLatchRef.current.keys.add(latchKey);
+          immediateDenied = true;
+          cleanup();
+        }
+        onError(err);
+      });
+      if (immediateDenied || !active) {
+        cleanup();
+        return;
+      }
+      unsubs.push(cleanup);
+    };
+
+    subscribeLatched(
+      'units',
+      (onErr) =>
+        repos.units.subscribe(scope, {
+          onData: (items) => {
+            if (!active) return;
+            setUnits(items);
+            markLoaded('units');
+          },
+          onError: onErr,
+        }),
+      (err) => {
+        markLoaded('units');
+        handleSubError(err);
+      },
+      () => markLoaded('units')
     );
 
-    unsubs.push(
-      repos.policies.subscribeAll({
-        onData: setSecurityPolicies,
-        onError: handleSubError,
-      })
+    subscribeLatched(
+      'security_policies',
+      (onErr) =>
+        repos.policies.subscribeAll({
+          onData: (items) => {
+            if (!active) return;
+            setSecurityPolicies(items);
+            setPoliciesRestricted(false);
+            setPoliciesLoaded(true);
+          },
+          onError: onErr,
+        }),
+      (err) => {
+        if (!active) return;
+        if (isPermissionDeniedError(err)) {
+          setPoliciesRestricted(true);
+        }
+        setPoliciesLoaded(true);
+        handleSubError(err);
+      },
+      () => {
+        setPoliciesRestricted(true);
+        setPoliciesLoaded(true);
+      }
     );
 
-    unsubs.push(
-      repos.incidents.subscribe(scope, {
-        onData: setIncidents,
-        onError: handleSubError,
-      })
+    subscribeLatched(
+      'incidents',
+      (onErr) =>
+        repos.incidents.subscribe(scope, {
+          onData: (items) => {
+            if (active) setIncidents(items);
+          },
+          onError: onErr,
+        }),
+      handleSubError
     );
 
-    unsubs.push(
-      repos.incidents.subscribeRoutings(scope, {
-        onData: setIncidentRoutings,
-        onError: handleSubError,
-      })
+    // Encaminhamentos de incidentes apenas são consumidos no Painel Central
+    if (mode === 'central') {
+      subscribeLatched(
+        'incident_routings',
+        (onErr) =>
+          repos.incidents.subscribeRoutings(scope, {
+            onData: (items) => {
+              if (active) setIncidentRoutings(items);
+            },
+            onError: onErr,
+          }),
+        handleSubError,
+        () => setIncidentRoutings([])
+      );
+    } else {
+      setIncidentRoutings([]);
+    }
+
+    if (catalogFallbackLockedRef.current.actorUid !== actorUid) {
+      catalogFallbackLockedRef.current = {
+        actorUid,
+        municipalities: null,
+        communes: null,
+      };
+    }
+
+    const handleCatalogError =
+      (key: 'provinces' | 'municipalities' | 'communes') => (err: Error) => {
+        if (!active) return;
+        setCatalogErrors((prev) => ({ ...prev, [key]: err }));
+        logFirestoreErrorOnce(err);
+        if (key === 'municipalities' || key === 'communes') {
+          if (isPermissionDeniedError(err)) {
+            catalogFallbackLockedRef.current[key] = err;
+            if (key === 'municipalities') {
+              setRawMunicipalities([]);
+            } else {
+              setRawCommunes([]);
+            }
+          }
+          // Fallback silencioso para seed local oficial sem banner vermelho bloqueante
+          return;
+        }
+        // Nunca mascarar 403 / permission-denied como offline
+        if (isPermissionDeniedError(err) || !isOfflineOrUnavailableError(err)) {
+          handleSubError(err);
+        }
+      };
+
+    subscribeLatched(
+      'provinces',
+      (onErr) =>
+        repos.catalog.subscribeProvinces({
+          onData: (items) => {
+            if (!active) return;
+            setRawProvinces(items);
+            setCatalogErrors((prev) => (prev.provinces ? { ...prev, provinces: null } : prev));
+          },
+          onError: onErr,
+        }),
+      handleCatalogError('provinces')
     );
 
-    unsubs.push(
-      repos.catalog.subscribeProvinces({
-        onData: setRawProvinces,
-        onError: handleSubError,
-      })
-    );
+    if (catalogFallbackLockedRef.current.municipalities) {
+      setRawMunicipalities([]);
+      setCatalogErrors((prev) => ({
+        ...prev,
+        municipalities: catalogFallbackLockedRef.current.municipalities,
+      }));
+    } else {
+      subscribeLatched(
+        'municipalities',
+        (onErr) =>
+          repos.catalog.subscribeMunicipalities({
+            onData: (items) => {
+              if (!active) return;
+              setRawMunicipalities(items);
+              setCatalogErrors((prev) =>
+                prev.municipalities ? { ...prev, municipalities: null } : prev
+              );
+            },
+            onError: onErr,
+          }),
+        handleCatalogError('municipalities')
+      );
+    }
 
-    unsubs.push(
-      repos.catalog.subscribeMunicipalities({
-        onData: setMunicipalities,
-        onError: handleSubError,
-      })
-    );
+    if (catalogFallbackLockedRef.current.communes) {
+      setRawCommunes([]);
+      setCatalogErrors((prev) => ({
+        ...prev,
+        communes: catalogFallbackLockedRef.current.communes,
+      }));
+    } else {
+      subscribeLatched(
+        'communes',
+        (onErr) =>
+          repos.catalog.subscribeCommunes({
+            onData: (items) => {
+              if (!active) return;
+              setRawCommunes(items);
+              setCatalogErrors((prev) => (prev.communes ? { ...prev, communes: null } : prev));
+            },
+            onError: onErr,
+          }),
+        handleCatalogError('communes')
+      );
+    }
 
-    unsubs.push(
-      repos.catalog.subscribeCommunes({
-        onData: setCommunes,
-        onError: handleSubError,
-      })
-    );
-
-    if (mode === 'central' && canManageTerritorialCatalog(actor)) {
-      unsubs.push(
-        repos.catalog.subscribeLogs({
-          onData: setCatalogLogs,
-          onError: handleSubError,
-        })
+    if (canSubscribeCatalogLogs) {
+      subscribeLatched(
+        'territorial_catalog_logs',
+        (onErr) =>
+          repos.catalog.subscribeLogs({
+            onData: (items) => {
+              if (active) setCatalogLogs(items);
+            },
+            onError: onErr,
+          }),
+        handleSubError
       );
     } else {
       setCatalogLogs([]);
     }
 
-    unsubs.push(
-      repos.inventory.subscribe(scope, {
-        onData: (items) => {
-          setRawAssets(items);
-          markLoaded('assets');
-        },
-        onError: handleSubError,
-      })
+    subscribeLatched(
+      'inventory',
+      (onErr) =>
+        repos.inventory.subscribe(scope, {
+          onData: (items) => {
+            if (!active) return;
+            setRawAssets(items);
+            markLoaded('assets');
+          },
+          onError: onErr,
+        }),
+      (err) => {
+        markLoaded('assets');
+        handleSubError(err);
+      },
+      () => markLoaded('assets')
+    );
+
+    subscribeLatched(
+      'movements',
+      (onErr) =>
+        repos.movements.subscribe(scope, {
+          onData: (items) => {
+            if (!active) return;
+            setRawMovements(items);
+            markLoaded('movements');
+          },
+          onError: onErr,
+        }),
+      (err) => {
+        markLoaded('movements');
+        handleSubError(err);
+      },
+      () => markLoaded('movements')
+    );
+
+    subscribeLatched(
+      'audit_logs',
+      (onErr) =>
+        repos.audit.subscribe(scope, {
+          onData: (items) => {
+            if (!active) return;
+            setRawAuditLogs(items);
+            markLoaded('audit');
+          },
+          onError: onErr,
+        }),
+      (err) => {
+        markLoaded('audit');
+        handleSubError(err);
+      },
+      () => markLoaded('audit')
+    );
+
+    subscribeLatched(
+      'credential_keys',
+      (onErr) =>
+        repos.zeroTrust.subscribePublicKeys({
+          onData: (items) => {
+            if (active) setCredentialPublicKeys(items);
+          },
+          onError: onErr,
+        }),
+      () => {
+        // Usa cache local se ainda não existir chave publicada ou sem permissão
+      }
+    );
+
+    subscribeLatched(
+      'revocation_list',
+      (onErr) =>
+        repos.zeroTrust.subscribeRevocations({
+          onData: (items) => {
+            if (active) setRevocationList(items);
+          },
+          onError: onErr,
+        }),
+      () => {
+        // Usa cache local quando offline ou sem permissão
+      }
     );
 
     unsubs.push(
-      repos.movements.subscribe(scope, {
-        onData: (items) => {
-          setRawMovements(items);
-          markLoaded('movements');
-        },
-        onError: handleSubError,
+      repos.zeroTrust.subscribeRevocationConfig((cfg) => {
+        if (active) setRevocationConfig(cfg);
       })
     );
-
-    unsubs.push(
-      repos.audit.subscribe(scope, {
-        onData: (items) => {
-          setRawAuditLogs(items);
-          markLoaded('audit');
-        },
-        onError: handleSubError,
-      })
-    );
-
-    if (!isAuditorRole(actor.role)) {
-      unsubs.push(
-        repos.personnel.subscribe(scope, {
-          onData: setPersonnel,
-          onError: handleSubError,
-        })
-      );
-      unsubs.push(
-        repos.pii.subscribe(scope, {
-          onData: setPiiRecords,
-          onError: handleSubError,
-        })
-      );
-    } else {
-      setPersonnel([]);
-      setPiiRecords([]);
-    }
-
-    if (canManageUsers(actor.role)) {
-      unsubs.push(
-        repos.users.subscribeScoped(scope, {
-          onData: setUsers,
-          onError: handleSubError,
-        })
-      );
-    } else {
-      setUsers([]);
-    }
 
     return () => {
+      active = false;
       unsubs.forEach((u) => u());
       if (typeof window !== 'undefined') {
         window.removeEventListener(CONTINGENCY_UPDATED_EVENT, refreshQueue);
         window.removeEventListener('storage', refreshQueue);
       }
     };
-  }, [actor, mode, repos]);
+  }, [actorUid, canSubscribeCatalogLogs, mode, repos, stableScope]);
 
   const actorUnit = useMemo(() => {
     if (!actor) return null;
@@ -305,6 +614,185 @@ export function useSincraData(
       { centralCommandBypass: mode === 'central' }
     );
   }, [actor, actorUnit, mode, securityPolicies]);
+
+  const canViewPii = sectorCapabilities.canViewPii;
+  const canViewPiiRef = useRef(canViewPii);
+  canViewPiiRef.current = canViewPii;
+
+  // Sanitiza imediatamente estado em memória caso canViewPii passe a false sem re-subscrever listeners
+  useEffect(() => {
+    if (!actorRole || canViewPii) return;
+    setRawPersonnel((prev) =>
+      prev.length === 0 ? prev : prev.map((p) => projectPersonnelForActor(p, actorRole, false))
+    );
+    setRawUsers((prev) =>
+      prev.length === 0 ? prev : prev.map((u) => projectUserForActor(u, actorRole, false))
+    );
+  }, [actorRole, canViewPii]);
+
+  // Subscrição estável de /personnel (não reinicia ao carregar políticas)
+  useEffect(() => {
+    if (!actorUid || !stableScope) return;
+    const scope = stableScope;
+
+    if (isAuditorRole(scope.role)) {
+      setRawPersonnel([]);
+      return;
+    }
+    if (permissionDeniedLatchRef.current.keys.has('personnel')) {
+      return;
+    }
+
+    let active = true;
+    let disposed = false;
+    let immediateDenied = false;
+    let unsub: (() => void) | null = null;
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      if (unsub) {
+        const fn = unsub;
+        unsub = null;
+        fn();
+      }
+    };
+
+    unsub = repos.personnel.subscribe(scope, {
+      onData: (items) => {
+        if (!active || disposed) return;
+        setRawPersonnel(
+          canViewPiiRef.current
+            ? items
+            : items.map((p) => projectPersonnelForActor(p, scope.role, false))
+        );
+      },
+      onError: (err) => {
+        if (!active || disposed) return;
+        if (isPermissionDeniedError(err)) {
+          permissionDeniedLatchRef.current.keys.add('personnel');
+          immediateDenied = true;
+          cleanup();
+        }
+        logFirestoreErrorOnce(err);
+        setSyncError(formatReadableSyncError(err));
+      },
+    });
+
+    if (immediateDenied) cleanup();
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, [actorUid, repos, stableScope]);
+
+  // Subscrição de /users scoped (não reinicia ao carregar políticas)
+  useEffect(() => {
+    if (!actorUid || !stableScope) return;
+    const scope = stableScope;
+
+    if (!canSubscribeUsers) {
+      setRawUsers([]);
+      return;
+    }
+    if (permissionDeniedLatchRef.current.keys.has('users')) {
+      return;
+    }
+
+    let active = true;
+    let disposed = false;
+    let immediateDenied = false;
+    let unsub: (() => void) | null = null;
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      if (unsub) {
+        const fn = unsub;
+        unsub = null;
+        fn();
+      }
+    };
+
+    unsub = repos.users.subscribeScoped(scope, {
+      onData: (items) => {
+        if (!active || disposed) return;
+        setRawUsers(
+          canViewPiiRef.current
+            ? items
+            : items.map((u) => projectUserForActor(u, scope.role, false))
+        );
+      },
+      onError: (err) => {
+        if (!active || disposed) return;
+        if (isPermissionDeniedError(err)) {
+          permissionDeniedLatchRef.current.keys.add('users');
+          immediateDenied = true;
+          cleanup();
+        }
+        logFirestoreErrorOnce(err);
+        setSyncError(formatReadableSyncError(err));
+      },
+    });
+
+    if (immediateDenied) cleanup();
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, [actorUid, canSubscribeUsers, repos, stableScope]);
+
+  // Subscrição estrita a /pii_records: quando canViewPii === false ou Auditor, nunca carrega /pii_records
+  useEffect(() => {
+    if (!actorUid || !stableScope) return;
+    const scope = stableScope;
+
+    if (isAuditorRole(scope.role)) {
+      setPiiRecords([]);
+      return;
+    }
+
+    if (policiesLoaded && canViewPii) {
+      if (permissionDeniedLatchRef.current.keys.has('pii_records')) {
+        return;
+      }
+      let active = true;
+      let disposed = false;
+      let immediateDenied = false;
+      let unsub: (() => void) | null = null;
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        if (unsub) {
+          const fn = unsub;
+          unsub = null;
+          fn();
+        }
+      };
+
+      unsub = repos.pii.subscribe(scope, {
+        onData: (items) => {
+          if (active && !disposed) setPiiRecords(items);
+        },
+        onError: (err) => {
+          if (!active || disposed) return;
+          if (isPermissionDeniedError(err)) {
+            permissionDeniedLatchRef.current.keys.add('pii_records');
+            immediateDenied = true;
+            cleanup();
+          }
+          logFirestoreErrorOnce(err);
+          setSyncError(formatReadableSyncError(err));
+        },
+      });
+
+      if (immediateDenied) cleanup();
+      return () => {
+        active = false;
+        cleanup();
+      };
+    } else {
+      setPiiRecords([]);
+    }
+  }, [actorUid, canViewPii, policiesLoaded, repos, stableScope]);
 
   const piiByEntityKey = useMemo(() => {
     const map = new Map<string, PiiRecord>();
@@ -335,10 +823,69 @@ export function useSincraData(
     );
   }, [actor, piiByEntityKey, rawAuditLogs, sectorCapabilities.canViewPii]);
 
-  const provinces = useMemo(() => {
-    if (rawProvinces.length > 0) return rawProvinces;
-    return [...OFFICIAL_PROVINCES_SEED];
-  }, [rawProvinces]);
+  const personnel = useMemo(() => {
+    if (!actor) return rawPersonnel;
+    return rawPersonnel.map((p) =>
+      projectPersonnelForActor(p, actor.role, sectorCapabilities.canViewPii)
+    );
+  }, [actor, rawPersonnel, sectorCapabilities.canViewPii]);
+
+  const users = useMemo(() => {
+    if (!actor) return rawUsers;
+    return rawUsers.map((u) =>
+      projectUserForActor(u, actor.role, sectorCapabilities.canViewPii)
+    );
+  }, [actor, rawUsers, sectorCapabilities.canViewPii]);
+
+  const provincesResolved = useMemo(
+    () =>
+      resolveCatalogResourceState({
+        remoteItems: rawProvinces,
+        seedItems: OFFICIAL_PROVINCES_SEED,
+        isOnline,
+        error: catalogErrors.provinces,
+        expectedVersion: TERRITORIAL_SEED_VERSION,
+      }),
+    [catalogErrors.provinces, isOnline, rawProvinces]
+  );
+
+  const municipalitiesResolved = useMemo(
+    () =>
+      resolveCatalogResourceState({
+        remoteItems: rawMunicipalities,
+        seedItems: OFFICIAL_MUNICIPALITIES_SEED,
+        isOnline,
+        error: catalogErrors.municipalities,
+        expectedVersion: TERRITORIAL_SEED_VERSION,
+      }),
+    [catalogErrors.municipalities, isOnline, rawMunicipalities]
+  );
+
+  const communesResolved = useMemo(
+    () =>
+      resolveCatalogResourceState({
+        remoteItems: rawCommunes,
+        seedItems: OFFICIAL_COMMUNES_SEED,
+        isOnline,
+        error: catalogErrors.communes,
+        expectedVersion: TERRITORIAL_SEED_VERSION,
+      }),
+    [catalogErrors.communes, isOnline, rawCommunes]
+  );
+
+  const catalogStatus = useMemo(
+    () =>
+      buildTerritorialCatalogTelemetry({
+        provinces: provincesResolved.status,
+        municipalities: municipalitiesResolved.status,
+        communes: communesResolved.status,
+      }),
+    [communesResolved.status, municipalitiesResolved.status, provincesResolved.status]
+  );
+
+  const provinces = provincesResolved.items;
+  const municipalities = municipalitiesResolved.items;
+  const communes = communesResolved.items;
 
   const pendingWritesCount = useMemo(() => {
     const countPending = <T extends { syncMeta?: { hasPendingWrites: boolean } }>(list: T[]) =>
@@ -347,13 +894,13 @@ export function useSincraData(
     return (
       countPending(units) +
       countPending(rawProvinces) +
-      countPending(municipalities) +
-      countPending(communes) +
+      countPending(rawMunicipalities) +
+      countPending(rawCommunes) +
       countPending(securityPolicies) +
       countPending(incidents) +
       countPending(incidentRoutings) +
-      countPending(personnel) +
-      countPending(users) +
+      countPending(rawPersonnel) +
+      countPending(rawUsers) +
       countPending(assets) +
       countPending(movements) +
       countPending(auditLogs)
@@ -361,16 +908,16 @@ export function useSincraData(
   }, [
     assets,
     auditLogs,
-    communes,
     incidentRoutings,
     incidents,
     movements,
-    municipalities,
-    personnel,
+    rawCommunes,
+    rawMunicipalities,
+    rawPersonnel,
     rawProvinces,
+    rawUsers,
     securityPolicies,
     units,
-    users,
   ]);
 
   // Revalida no servidor os bens que acabaram de sair da fila pendente ao sincronizar
@@ -482,6 +1029,15 @@ export function useSincraData(
     [actor]
   );
 
+  const clearSyncError = useCallback(() => {
+    setSyncError(null);
+  }, []);
+
+  const reportError = useCallback((err: unknown) => {
+    logFirestoreErrorOnce(err);
+    setSyncError(formatReadableSyncError(err));
+  }, []);
+
   const networkSyncState: NetworkSyncState = useMemo(() => {
     if (!isOnline) return 'Offline';
     if (pendingWritesCount > 0) return 'Sincronização Pendente';
@@ -493,6 +1049,7 @@ export function useSincraData(
     provinces,
     municipalities,
     communes,
+    catalogStatus,
     catalogLogs,
     securityPolicies,
     incidents,
@@ -503,10 +1060,15 @@ export function useSincraData(
     assets,
     movements,
     auditLogs,
+    credentialPublicKeys,
+    revocationList,
+    revocationConfig,
     loading,
+    policiesLoaded,
+    policiesRestricted,
     syncError,
-    clearSyncError: () => setSyncError(null),
-    reportError: (err: unknown) => setSyncError(formatReadableSyncError(err)),
+    clearSyncError,
+    reportError,
     isOnline,
     pendingWritesCount,
     networkSyncState,

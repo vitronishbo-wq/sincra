@@ -1,13 +1,16 @@
-import { Plus, Shield, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, KeyRound, Plus, Shield, ShieldAlert, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
-import { OFFICIAL_PROVINCES_SEED } from '../data/angolaGeography';
+import { UnitInlinePicker } from '../components/UnitInlinePicker';
+import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../data/angolaGeography';
 import { getRepositories } from '../services/repositories';
 import {
   ROLE_LABELS,
   USER_STATUSES,
   type ActorContext,
   type AppUser,
+  type IssuedActivationCodeResult,
+  type Municipality,
   type Province,
   type ProvinceId,
   type RoleCode,
@@ -18,6 +21,12 @@ import {
   type UserStatus,
 } from '../types';
 import {
+  containsExplicitNipPattern,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  maskEmail,
+} from '../utils/masking';
+import {
   canAdminModifyUser,
   canManageUsers,
   defaultScopeForRole,
@@ -27,13 +36,16 @@ import {
   isUnitWithinScope,
   resolveTerritorialScope,
 } from '../utils/permissions';
+import { formatUnitOptionLabel, getUnitCode } from '../utils/unitCode';
 
 interface UsersPageProps {
   actor: ActorContext;
   users: AppUser[];
   units: Unit[];
   provinces?: Province[];
+  municipalities?: Municipality[];
   capabilities?: SectorCapabilities;
+  allowCentralDirectoryPrebind?: boolean;
   isOnline: boolean;
   onError: (err: unknown) => void;
 }
@@ -43,7 +55,9 @@ export function UsersPage({
   users,
   units,
   provinces,
+  municipalities,
   capabilities,
+  allowCentralDirectoryPrebind = false,
   isOnline,
   onError,
 }: UsersPageProps) {
@@ -53,6 +67,10 @@ export function UsersPage({
     [provinces]
   );
   const isAdmin = canManageUsers(actor.role);
+  const isNationalAdmin = actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL';
+  const canViewPii = !isAuditorRole(actor.role) && (capabilities ? capabilities.canViewPii : true);
+  const canUseCentralDirectory =
+    allowCentralDirectoryPrebind && isNationalAdmin && canViewPii;
   const assignableRoles = useMemo(() => {
     const base = getAssignableRolesForCreator(actor);
     if (!capabilities) return base;
@@ -72,13 +90,22 @@ export function UsersPage({
   );
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
 
+  const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AppUser | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [showProvisionDetails, setShowProvisionDetails] = useState(false);
 
   const [nome, setNome] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [targetLabel, setTargetLabel] = useState('');
+  const [nomeCivil, setNomeCivil] = useState('');
+  const [numeroNip, setNumeroNip] = useState('');
+  const [sessionAlias, setSessionAlias] = useState('');
+  const [motivo, setMotivo] = useState('');
+  const [expiresInHours, setExpiresInHours] = useState(24);
+  const [issuedToken, setIssuedToken] = useState<IssuedActivationCodeResult | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+
   const [role, setRole] = useState<RoleCode>(assignableRoles[0] ?? 'OPERADOR');
   const [unidadeId, setUnidadeId] = useState(actor.unidadeId);
   const [scopeType, setScopeType] = useState<ScopeType>('UNIT');
@@ -90,6 +117,37 @@ export function UsersPage({
     if (allowedProvinces === 'ALL') return sourceProvinces;
     return sourceProvinces.filter((p) => allowedProvinces.includes(p.id));
   }, [allowedProvinces, sourceProvinces]);
+
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter((u) => {
+      const uUnit = unitMap.get(u.unidadeId);
+      const resolved = resolveTerritorialScope(u, uUnit?.provinceId);
+      const opCode = getPersonnelOperationalCodename(u.uid).toLowerCase();
+      const unitLabel = uUnit ? formatUnitOptionLabel(uUnit).toLowerCase() : u.unidadeId.toLowerCase();
+      const roleLabel = ROLE_LABELS[resolved.role].toLowerCase();
+      const statusLabel = u.estado.toLowerCase();
+      if (canViewPii) {
+        return (
+          u.nome.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          opCode.includes(q) ||
+          roleLabel.includes(q) ||
+          statusLabel.includes(q) ||
+          unitLabel.includes(q)
+        );
+      }
+      return (
+        opCode.includes(q) ||
+        roleLabel.includes(q) ||
+        statusLabel.includes(q) ||
+        unitLabel.includes(q)
+      );
+    });
+  }, [users, search, canViewPii, unitMap]);
+
+  const selectedUnit = unitMap.get(unidadeId);
 
   if (!isAdmin) {
     return (
@@ -118,9 +176,16 @@ export function UsersPage({
       (assignableRoles.includes('OPERADOR') ? 'OPERADOR' : assignableRoles[0]) ?? 'OPERADOR';
     const firstUnitId = scopedUnits[0]?.id ?? actor.unidadeId;
     setEditing(null);
+    setShowProvisionDetails(false);
     setNome('');
-    setEmail('');
-    setPassword('');
+    setTargetLabel('');
+    setNomeCivil('');
+    setNumeroNip('');
+    setSessionAlias('');
+    setMotivo('');
+    setExpiresInHours(24);
+    setIssuedToken(null);
+    setCopiedToken(false);
     setUnidadeId(firstUnitId);
     setEstado('Ativo');
     syncDefaultsForRole(firstRole, firstUnitId);
@@ -137,9 +202,9 @@ export function UsersPage({
     const targetUnit = unitMap.get(u.unidadeId);
     const resolved = resolveTerritorialScope(u, targetUnit?.provinceId);
     setEditing(u);
-    setNome(u.nome);
-    setEmail(u.email);
-    setPassword('');
+    setShowProvisionDetails(false);
+    setNome(canViewPii ? u.nome : getPersonnelOperationalCodename(u.uid));
+    setIssuedToken(null);
     const nextRole = assignableRoles.includes(resolved.role)
       ? resolved.role
       : assignableRoles[0] ?? 'OPERADOR';
@@ -158,12 +223,30 @@ export function UsersPage({
     );
   };
 
+  const hasIdentityPrebind =
+    canUseCentralDirectory && Boolean(nomeCivil.trim() || numeroNip.trim());
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canManageInSector) return;
     if (!isOnline) {
-      onError('Provisionamento de utilizadores requer ligação online.');
+      onError('Operação requer ligação online ao servidor.');
       return;
+    }
+
+    if (!editing && (containsExplicitNipPattern(targetLabel) || containsExplicitNipPattern(sessionAlias))) {
+      onError('O rótulo ou pseudónimo operacional não pode conter NIP ou matrícula civil.');
+      return;
+    }
+
+    if (!editing && hasIdentityPrebind) {
+      if (nomeCivil.trim().length < 2 || numeroNip.trim().length < 2 || motivo.trim().length < 8) {
+        setShowProvisionDetails(true);
+        onError(
+          'Para pré-vincular ao Dicionário Central, preencha Nome Civil, NIP e Motivo (mín. 8 caracteres).'
+        );
+        return;
+      }
     }
 
     const effectiveScopeUnitId = scopeMode === 'NATIONAL' ? null : unidadeId;
@@ -182,7 +265,7 @@ export function UsersPage({
         await repos.users.updateUser(
           {
             uid: editing.uid,
-            nome,
+            nome: canViewPii ? nome : getPersonnelOperationalCodename(editing.uid),
             role,
             unidadeId,
             scopeType,
@@ -191,32 +274,56 @@ export function UsersPage({
             provinceIds: effectiveProvinces,
             estado,
           },
-          actor
+          actor,
+          { canViewPii }
         );
+        setModalOpen(false);
       } else {
-        await repos.users.provisionUser(
+        if (!isNationalAdmin) {
+          throw new Error(
+            'A emissão de tokens únicos de activação é exclusiva do ADMIN_NACIONAL.'
+          );
+        }
+        const boundCode = selectedUnit?.unitCode;
+        const issued = await repos.zeroTrust.issueActivationCode(
           {
-            nome,
-            email,
-            password,
-            role,
+            targetLabel: targetLabel.trim(),
             unidadeId,
+            ...(boundCode ? { unitCode: boundCode } : {}),
+            role,
             scopeType,
             scopeMode,
             scopeUnitId: effectiveScopeUnitId,
             provinceIds: effectiveProvinces,
-            estado,
+            expiresInHours,
+            ...(canUseCentralDirectory && nomeCivil.trim() ? { nomeCivil: nomeCivil.trim() } : {}),
+            ...(canUseCentralDirectory && numeroNip.trim() ? { numeroNip: numeroNip.trim() } : {}),
+            ...(sessionAlias.trim() ? { sessionAlias: sessionAlias.trim() } : {}),
+            ...(canUseCentralDirectory && motivo.trim() ? { motivo: motivo.trim() } : {}),
           },
           actor
         );
+        setIssuedToken(issued);
+        setCopiedToken(false);
+        setTargetLabel('');
+        setNomeCivil('');
+        setNumeroNip('');
+        setSessionAlias('');
+        setMotivo('');
       }
-      setModalOpen(false);
     } catch (err) {
       onError(err);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const inheritedProvinceLabel =
+    scopeMode === 'NATIONAL'
+      ? 'Nacional'
+      : selectedUnit
+        ? getProvinceById(selectedUnit.provinceId, sourceProvinces)?.name ?? selectedUnit.provincia
+        : '—';
 
   return (
     <div className="space-y-4">
@@ -232,10 +339,10 @@ export function UsersPage({
                 : 'Em Nível 1 (Contenção), o provisionamento local de contas encontra-se suspenso.'
               : actor.isLegacyCompat && actor.scopeMode === 'EXACT'
                 ? 'Conta legada restrita à unidade original (EXACT). Atribuição territorial aguarda revisão do Administrador Nacional.'
-                : `O seu perfil (${ROLE_LABELS[actor.role]}) apenas pode atribuir perfis até ao tecto da política do sector (${ROLE_LABELS[capabilities?.maxAssignableRole ?? 'ADMIN_PROVINCIAL']}).`}
+                : `Provisionamento controlado por Token de Activação Único vinculado ao código orgânico da unidade (${ROLE_LABELS[actor.role]}).`}
           </div>
         </div>
-        {canManageInSector && (
+        {canManageInSector && isNationalAdmin && (
           <button
             type="button"
             disabled={!isOnline}
@@ -243,9 +350,33 @@ export function UsersPage({
             className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50 shrink-0"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
-            Provisionar Utilizador
+            Emitir Token de Activação
           </button>
         )}
+      </div>
+
+      {isAdmin && !isNationalAdmin && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          Novas contas são provisionadas exclusivamente por <strong>Token de Uso Único</strong> emitido pelo Comando Central (<span className="font-mono">ADMIN_NACIONAL</span>).
+        </div>
+      )}
+
+      <div className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={
+            canViewPii
+              ? 'Pesquisar por nome, email, OP-... ou unidade'
+              : 'Pesquisar por referência OP-..., perfil ou unidade'
+          }
+          aria-label="Pesquisar utilizadores"
+          className="w-full sm:max-w-sm min-h-[40px] rounded-lg border border-slate-300 px-3 text-sm"
+        />
+        <span className="text-xs font-medium text-slate-500 tabular-nums shrink-0">
+          {filteredUsers.length} registo(s)
+        </span>
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] overflow-x-auto">
@@ -263,7 +394,14 @@ export function UsersPage({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm text-[#1E293B]">
-            {users.map((u) => {
+            {filteredUsers.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="py-8 text-center text-slate-500">
+                  Sem utilizadores correspondentes.
+                </td>
+              </tr>
+            ) : (
+              filteredUsers.map((u) => {
               const isSelf = u.uid === actor.uid;
               const uUnit = unitMap.get(u.unidadeId);
               const resolved = resolveTerritorialScope(u, uUnit?.provinceId);
@@ -278,8 +416,12 @@ export function UsersPage({
 
               return (
                 <tr key={u.uid} className="hover:bg-slate-50/80">
-                  <td className="py-3 px-4 whitespace-nowrap font-medium">{u.nome}</td>
-                  <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">{u.email}</td>
+                  <td className="py-3 px-4 whitespace-nowrap font-medium">
+                    {canViewPii ? u.nome : getPersonnelOperationalCodename(u.uid)}
+                  </td>
+                  <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">
+                    {maskEmail(u.email, actor.role, canViewPii)}
+                  </td>
                   <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">
                     {ROLE_LABELS[resolved.role]}
                     {resolved.isLegacyCompat && (
@@ -291,7 +433,9 @@ export function UsersPage({
                   <td className="py-3 px-4 whitespace-nowrap text-xs text-slate-600">
                     {scopeSummary}
                   </td>
-                  <td className="py-3 px-4 whitespace-nowrap">{uUnit?.nome ?? u.unidadeId}</td>
+                  <td className="py-3 px-4 whitespace-nowrap text-xs">
+                    {uUnit ? formatUnitOptionLabel(uUnit) : u.unidadeId}
+                  </td>
                   <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">{u.estado}</td>
                   <td className="py-3 px-4 whitespace-nowrap">
                     <SyncBadge status={u.syncMeta.syncStatus} />
@@ -314,7 +458,8 @@ export function UsersPage({
                   </td>
                 </tr>
               );
-            })}
+            })
+            )}
           </tbody>
         </table>
       </div>
@@ -324,68 +469,113 @@ export function UsersPage({
           <div className="w-full sm:max-w-lg rounded-t-2xl sm:rounded-xl bg-white border border-slate-200 p-5 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h2 className="text-base font-bold text-[#13233D] flex items-center gap-2">
-                <Shield className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
-                {editing ? 'Editar Utilizador' : 'Provisionar Utilizador'}
+                {editing ? (
+                  <Shield className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
+                ) : (
+                  <KeyRound className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
+                )}
+                {editing ? 'Editar Utilizador' : 'Provisionar via Token Único'}
               </h2>
               <button
                 type="button"
+                aria-label="Fechar"
                 onClick={() => setModalOpen(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Nome</label>
-                <input
-                  type="text"
-                  required
-                  value={nome}
-                  onChange={(e) => setNome(e.target.value)}
-                  placeholder="Nome Completo"
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-                />
+            {!editing && issuedToken && (
+              <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-950">
+                    Token Único Emitido (Exibição Única)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIssuedToken(null)}
+                    className="min-h-[44px] px-2 text-xs font-semibold text-amber-900 hover:underline"
+                  >
+                    Ocultar
+                  </button>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-white px-3 py-2.5 font-mono text-xs font-bold text-[#13233D] break-all select-all">
+                  {issuedToken.rawToken}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900">
+                  <span className="font-mono">
+                    Unidade: {issuedToken.registryItem.unitCode ?? issuedToken.registryItem.unidadeId} · Hash:{' '}
+                    {issuedToken.tokenHash.slice(0, 10).toUpperCase()}…
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(issuedToken.rawToken);
+                      setCopiedToken(true);
+                    }}
+                    className="inline-flex items-center gap-1 min-h-[44px] rounded-md border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-950 hover:bg-amber-100"
+                  >
+                    {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedToken ? 'Copiado' : 'Copiar Token'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-amber-900">
+                  Entregue este código ao operador para activar a conta própria em segurança (sem criação manual de senha).
+                </p>
               </div>
+            )}
 
-              {!editing && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="operador@instituicao.ao"
-                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Palavra-passe
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
-                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-                    />
-                  </div>
+            <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
+              {editing ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {canViewPii ? 'Nome' : 'Identificador Operacional (Sigilo PII)'}
+                  </label>
+                  <input
+                    type="text"
+                    required={canViewPii}
+                    readOnly={!canViewPii}
+                    disabled={!canViewPii}
+                    value={nome}
+                    onChange={(e) => {
+                      if (canViewPii) setNome(e.target.value);
+                    }}
+                    placeholder="Nome Completo"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm disabled:bg-slate-50 disabled:font-mono"
+                  />
+                </div>
+              ) : !isNationalAdmin ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 flex items-start gap-2">
+                  <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    Emissão de tokens de activação requer perfil{' '}
+                    <span className="font-mono font-semibold">ADMIN_NACIONAL</span>.
+                  </span>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Rótulo Operacional (sem PII civil)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={targetLabel}
+                    onChange={(e) => setTargetLabel(e.target.value)}
+                    placeholder="Ex.: Operador Turno A · Caála"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
+                  />
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={editing ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : ''}>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Perfil</label>
                   <select
                     value={role}
                     onChange={(e) => syncDefaultsForRole(e.target.value as RoleCode, unidadeId)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
                     {assignableRoles.map((r) => (
                       <option key={r} value={r}>
@@ -394,46 +584,69 @@ export function UsersPage({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
-                  <select
-                    value={estado}
-                    onChange={(e) => setEstado(e.target.value as UserStatus)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                  >
-                    {USER_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {editing && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
+                    <select
+                      value={estado}
+                      onChange={(e) => setEstado(e.target.value as UserStatus)}
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                    >
+                      {USER_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Unidade de Referência
+                  Unidade Orgânica Vinculada
                 </label>
-                <select
+                <UnitInlinePicker
                   value={unidadeId}
-                  onChange={(e) => {
-                    const nextUnitId = e.target.value;
+                  onChange={(nextUnitId) => {
                     setUnidadeId(nextUnitId);
                     if (scopeMode !== 'NATIONAL') {
                       const prov = unitMap.get(nextUnitId)?.provinceId;
-                      if (prov && provinceIds.length === 0) {
+                      if (prov) {
                         setProvinceIds([prov]);
                       }
                     }
                   }}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                >
-                  {scopedUnits.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.nome} ({u.provincia})
-                    </option>
-                  ))}
-                </select>
+                  units={scopedUnits}
+                  allUnits={units}
+                  provinces={sourceProvinces}
+                  municipalities={municipalities}
+                  isOnline={isOnline}
+                  ariaLabel="Unidade Orgânica Vinculada"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-[#13233D]">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Código:
+                  </span>
+                  <span className="font-mono font-semibold">
+                    [{selectedUnit ? getUnitCode(selectedUnit) : unidadeId}]
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-[#13233D]">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Província (Herdado):
+                  </span>
+                  <span className="font-semibold">{inheritedProvinceLabel}</span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-[#13233D]">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Âmbito:
+                  </span>
+                  <span className="font-mono font-semibold">{scopeMode}</span>
+                </div>
               </div>
 
               {scopeMode !== 'NATIONAL' && scopeType === 'PROVINCE' && (
@@ -443,7 +656,7 @@ export function UsersPage({
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto">
                     {availableProvinceList.map((p) => (
-                      <label key={p.id} className="inline-flex items-center gap-1.5 text-xs">
+                      <label key={p.id} className="inline-flex items-center gap-1.5 text-xs min-h-[32px]">
                         <input
                           type="checkbox"
                           checked={provinceIds.includes(p.id)}
@@ -456,12 +669,122 @@ export function UsersPage({
                 </div>
               )}
 
+              {!editing && isNationalAdmin && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    aria-expanded={showProvisionDetails}
+                    onClick={() => setShowProvisionDetails((prev) => !prev)}
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-semibold text-[#13233D] flex items-center justify-between gap-2"
+                  >
+                    <span>{showProvisionDetails ? '− Ocultar Detalhes' : '+ Detalhes'}</span>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-normal text-slate-500">
+                      {hasIdentityPrebind
+                        ? 'Pré-vínculo civil activo'
+                        : canUseCentralDirectory
+                          ? `Validade ${expiresInHours}h · Pseudónimo e Dicionário`
+                          : `Validade ${expiresInHours}h · Pseudónimo`}
+                      {showProvisionDetails ? (
+                        <ChevronUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showProvisionDetails && (
+                    <div className="mt-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Validade (Horas)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={168}
+                            value={expiresInHours}
+                            onChange={(e) => setExpiresInHours(Number(e.target.value) || 24)}
+                            className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Pseudónimo Sessão (Opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={sessionAlias}
+                            onChange={(e) => setSessionAlias(e.target.value)}
+                            placeholder="Auto (OP-XXXXXX)"
+                            className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      {canUseCentralDirectory && (
+                        <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                          <div className="text-xs font-semibold text-[#13233D]">
+                            Pré-Vínculo ao Dicionário Central (/central_identity_directory — Opcional)
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Nome Civil Completo
+                              </label>
+                              <input
+                                type="text"
+                                value={nomeCivil}
+                                onChange={(e) => setNomeCivil(e.target.value)}
+                                placeholder="Nome civil reservado"
+                                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                NIP / Matrícula
+                              </label>
+                              <input
+                                type="text"
+                                value={numeroNip}
+                                onChange={(e) => setNumeroNip(e.target.value)}
+                                placeholder="NIP-000000"
+                                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                          {hasIdentityPrebind && (
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Motivo Auditável do Pré-Vínculo (mín. 8 caracteres)
+                              </label>
+                              <input
+                                type="text"
+                                minLength={8}
+                                value={motivo}
+                                onChange={(e) => setMotivo(e.target.value)}
+                                placeholder="Ex.: Ordem de serviço n.º 42/2026 — colocação na unidade"
+                                className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || (!editing && !isNationalAdmin)}
                 className="w-full min-h-[46px] rounded-lg bg-[#13294B] text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
               >
-                {submitting ? 'A guardar...' : 'Guardar'}
+                {submitting
+                  ? 'A processar...'
+                  : editing
+                    ? 'Guardar Alterações'
+                    : 'Emitir Token de Uso Único'}
               </button>
             </form>
           </div>

@@ -1,5 +1,15 @@
 import type { AnyUserRole, Asset, AuditLog, Movement, Personnel, Unit } from '../types';
-import { isAuditorRole, maskMatricula, maskPersonName } from './masking';
+import {
+  REDACTED_ID,
+  REDACTED_NAME,
+  formatOperationalCustodianLabel,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  maskMatricula,
+  maskPersonName,
+  stripExplicitNipPatterns,
+} from './masking';
+import { formatUnitOptionLabel } from './unitCode';
 
 const FORMULA_PREFIX_RE = /^[\s\u0000-\u001f]*[=+\-@\t\r]/;
 
@@ -29,7 +39,7 @@ export function downloadCsvFile(filename: string, csvContent: string): void {
 }
 
 export function formatUnitsMap(units: Unit[]): Map<string, string> {
-  return new Map(units.map((u) => [u.id, `${u.nome} (${u.codigo})`]));
+  return new Map(units.map((u) => [u.id, formatUnitOptionLabel(u)]));
 }
 
 export function buildInventoryCsv(
@@ -39,6 +49,7 @@ export function buildInventoryCsv(
   canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
+  const piiAllowed = !isAuditorRole(role) && canViewPii;
   const headers = [
     'ID',
     'Nº Série',
@@ -61,10 +72,10 @@ export function buildInventoryCsv(
     a.modelo,
     a.dataAquisicao,
     unitMap.get(a.unidadeId) ?? a.unidadeId,
-    maskPersonName(a.responsavelAtualNome, role, canViewPii),
+    formatOperationalCustodianLabel(a.responsavelAtualNome, a.responsavelAtualId, role, canViewPii),
     a.estado,
     a.syncMeta.syncStatus,
-    a.observacoes,
+    piiAllowed ? a.observacoes : stripExplicitNipPatterns(a.observacoes),
   ]);
 
   return buildCsvContent(headers, rows);
@@ -77,6 +88,7 @@ export function buildMovementsCsv(
   canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
+  const piiAllowed = !isAuditorRole(role) && canViewPii;
   const headers = [
     'ID',
     'Data/Hora',
@@ -100,13 +112,22 @@ export function buildMovementsCsv(
     m.bemNumeroSerie,
     unitMap.get(m.unidadeOrigemId) ?? m.unidadeOrigemId,
     unitMap.get(m.unidadeDestinoId) ?? m.unidadeDestinoId,
-    maskPersonName(m.responsavelRecebedorNome, role, canViewPii),
-    isAuditorRole(role) || !canViewPii ? '—' : m.responsavelRecebedorCargo || '—',
-    maskPersonName(m.registadoPorNome, role, canViewPii),
-    m.docReferencia,
+    formatOperationalCustodianLabel(
+      m.responsavelRecebedorNome,
+      m.responsavelRecebedorId,
+      role,
+      canViewPii
+    ),
+    piiAllowed ? m.responsavelRecebedorCargo || REDACTED_ID : REDACTED_ID,
+    isAuditorRole(role)
+      ? REDACTED_NAME
+      : !canViewPii
+        ? `${REDACTED_NAME} · ${getPersonnelOperationalCodename(m.registadoPorUid)}`
+        : maskPersonName(m.registadoPorNome, role, canViewPii),
+    piiAllowed ? m.docReferencia : stripExplicitNipPatterns(m.docReferencia),
     m.estadoBemResultante,
     m.syncMeta.syncStatus,
-    m.observacoes,
+    piiAllowed ? m.observacoes : stripExplicitNipPatterns(m.observacoes),
   ]);
 
   return buildCsvContent(headers, rows);
@@ -119,6 +140,7 @@ export function buildPersonnelCsv(
   canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
+  const piiAllowed = !isAuditorRole(role) && canViewPii;
   const headers = [
     'ID',
     'Nome Completo',
@@ -131,9 +153,13 @@ export function buildPersonnelCsv(
 
   const rows = personnel.map((p) => [
     p.id,
-    maskPersonName(p.nomeCompleto, role, canViewPii),
+    isAuditorRole(role)
+      ? REDACTED_NAME
+      : !canViewPii
+        ? getPersonnelOperationalCodename(p.id)
+        : maskPersonName(p.nomeCompleto, role, canViewPii),
     maskMatricula(p.numeroMatricula, role, canViewPii),
-    p.cargo,
+    piiAllowed ? p.cargo : REDACTED_ID,
     unitMap.get(p.unidadeId) ?? p.unidadeId,
     p.estado,
     p.syncMeta.syncStatus,
@@ -149,6 +175,7 @@ export function buildAuditCsv(
   canViewPii = true
 ): string {
   const unitMap = formatUnitsMap(units);
+  const piiAllowed = !isAuditorRole(role) && canViewPii;
   const headers = [
     'ID',
     'Data/Hora',
@@ -169,9 +196,13 @@ export function buildAuditCsv(
     l.entidade,
     l.entidadeId,
     unitMap.get(l.unidadeId) ?? l.unidadeId,
-    maskPersonName(l.actorNome, role, canViewPii),
+    isAuditorRole(role)
+      ? REDACTED_NAME
+      : !canViewPii
+        ? `${REDACTED_NAME} · ${getPersonnelOperationalCodename(l.actorUid)}`
+        : maskPersonName(l.actorNome, role, canViewPii),
     l.actorRole,
-    l.resumo,
+    piiAllowed ? l.resumo : stripExplicitNipPatterns(l.resumo),
     l.syncMeta.syncStatus,
   ]);
 

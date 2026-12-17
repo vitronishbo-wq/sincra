@@ -7,6 +7,7 @@ import {
   provinceIdToLegacyName,
 } from '../../../data/angolaGeography';
 import type { BootstrapAdminInput, BootstrapStatus, IBootstrapRepository } from '../../../types';
+import { generateOrganicUnitCode } from '../../../utils/unitCode';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
 import { appendAuditToBatch, generateDocId } from './mappers';
@@ -41,6 +42,14 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
     const provincia = provinceIdToLegacyName(provinceId);
     const seedProv =
       OFFICIAL_PROVINCES_SEED.find((p) => p.id === provinceId) ?? OFFICIAL_PROVINCES_SEED[4];
+    const unitCode = generateOrganicUnitCode({
+      provinceId,
+      municipalityId: null,
+      tipoUnidade: 'COMANDO_NACIONAL',
+      nome: input.unidadeNome,
+      branchType: 'DELEGACAO_MININT',
+      provinces: OFFICIAL_PROVINCES_SEED,
+    });
     const nowIso = new Date().toISOString();
     const batch = writeBatch(services.db);
 
@@ -62,7 +71,8 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
 
       batch.set(doc(services.db, 'units', firstUnitId), {
         nome: input.unidadeNome.trim(),
-        codigo: input.unidadeCodigo.trim().toUpperCase(),
+        codigo: input.unidadeCodigo.trim().toUpperCase() || unitCode,
+        unitCode,
         provincia,
         provinceId,
         tipoUnidade: 'COMANDO_NACIONAL',
@@ -77,6 +87,14 @@ export const firestoreBootstrapRepository: IBootstrapRepository = {
         estado: 'Ativa',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(services.db, 'unit_code_registry', unitCode), {
+        unitCode,
+        unitId: firstUnitId,
+        provinceId,
+        createdByUid: input.uid,
+        createdAt: serverTimestamp(),
       });
 
       batch.set(doc(services.db, 'users', input.uid), {

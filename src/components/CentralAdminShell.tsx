@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   FileSearch,
   Globe2,
+  KeyRound,
   Lock,
   LogOut,
   Map as MapIcon,
@@ -16,12 +17,15 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { ActorContext, NetworkSyncState } from '../types';
+import { getPersonnelOperationalCodename, isAuditorRole } from '../utils/masking';
+import type { TerritorialCatalogTelemetry } from '../utils/territorialCatalogState';
 
 export type CentralNavRoute =
   | 'command'
   | 'territory'
   | 'policies'
   | 'incidents'
+  | 'zero_trust'
   | 'users'
   | 'audit';
 
@@ -38,6 +42,7 @@ const CENTRAL_NAV_ITEMS: CentralNavItem[] = [
   { id: 'policies', label: 'Políticas de Segurança', mobileLabel: 'Níveis', icon: ShieldCheck },
   { id: 'incidents', label: 'Incidentes & Lockdown', mobileLabel: 'Lockdown', icon: ShieldAlert },
   { id: 'users', label: 'Administradores', mobileLabel: 'Contas', icon: UserCog },
+  { id: 'zero_trust', label: 'Zero Trust & Credenciais', mobileLabel: 'ZeroTrust', icon: KeyRound },
   { id: 'audit', label: 'Auditoria Nacional', mobileLabel: 'Auditoria', icon: FileSearch },
 ];
 
@@ -47,6 +52,7 @@ interface CentralAdminShellProps {
   actor: ActorContext;
   provincesCount?: number;
   networkSyncState: NetworkSyncState;
+  catalogStatus?: TerritorialCatalogTelemetry;
   pendingWritesCount: number;
   lockdownCount: number;
   openIncidentsCount: number;
@@ -62,6 +68,7 @@ export function CentralAdminShell({
   actor,
   provincesCount,
   networkSyncState,
+  catalogStatus,
   pendingWritesCount,
   lockdownCount,
   openIncidentsCount,
@@ -74,6 +81,12 @@ export function CentralAdminShell({
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const currentTitle =
     CENTRAL_NAV_ITEMS.find((i) => i.id === activeRoute)?.label ?? 'Comando Central';
+  const identityLabel = isAuditorRole(actor.role)
+    ? actor.sessionAlias || getPersonnelOperationalCodename(actor.uid)
+    : actor.nome;
+  const showLocalCatalogBadge = Boolean(
+    catalogStatus?.overallSyncCode === 'LOCAL_FALLBACK' || catalogStatus?.usingLocalFallback
+  );
 
   const handleSelectRoute = (route: CentralNavRoute) => {
     onNavigate(route);
@@ -148,7 +161,7 @@ export function CentralAdminShell({
               <User className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0 text-xs">
-              <div className="font-semibold text-white truncate">{actor.nome}</div>
+              <div className="font-semibold text-white truncate">{identityLabel}</div>
               <div className="text-[11px] font-mono text-amber-300 truncate">ADMIN_NACIONAL</div>
             </div>
           </div>
@@ -165,72 +178,97 @@ export function CentralAdminShell({
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-24 md:pb-6">
-        <header className="sticky top-0 z-30 bg-[#0B1A33] text-white border-b border-amber-500/25 px-3 sm:px-4 md:px-6 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="md:hidden inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0">
-              CENTRAL
-            </span>
-            <h1 className="text-sm sm:text-[16px] font-semibold text-white truncate">
-              {currentTitle}
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {lockdownCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigate('incidents')}
-                className="hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md border border-rose-400/40 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-              >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="font-mono tabular-nums">{lockdownCount} Lockdown</span>
-              </button>
-            )}
-
-            <div
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md border whitespace-nowrap ${
-                networkSyncState === 'Online'
-                  ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200'
-                  : networkSyncState === 'Sincronização Pendente'
-                    ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
-                    : 'border-rose-400/35 bg-rose-500/15 text-rose-200'
-              }`}
-            >
-              {networkSyncState === 'Online' && (
-                <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
-              )}
-              {networkSyncState === 'Sincronização Pendente' && (
-                <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-              {networkSyncState === 'Offline' && (
-                <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {networkSyncState === 'Sincronização Pendente' ? 'Pendente' : networkSyncState}
-                {pendingWritesCount > 0 ? ` (${pendingWritesCount})` : ''}
+        <div className="sticky top-0 z-30">
+          <header className="bg-[#0B1A33] text-white border-b border-amber-500/25 px-3 sm:px-4 md:px-6 h-14 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="md:hidden inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0">
+                CENTRAL
               </span>
+              <h1 className="text-sm sm:text-[16px] font-semibold text-white truncate">
+                {currentTitle}
+              </h1>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((prev) => !prev)}
-              aria-label={mobileMenuOpen ? 'Fechar menu central' : 'Abrir menu central'}
-              className="md:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-lg text-white hover:bg-white/10"
-            >
-              {mobileMenuOpen ? (
-                <X className="h-5 w-5" aria-hidden="true" />
-              ) : (
-                <Menu className="h-5 w-5" aria-hidden="true" />
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {lockdownCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('incidents')}
+                  className="hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md border border-rose-400/40 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="font-mono tabular-nums">{lockdownCount} Lockdown</span>
+                </button>
               )}
-            </button>
-          </div>
-        </header>
+
+              {showLocalCatalogBadge && (
+                <span
+                  title="Catálogo territorial a operar com dados locais de referência (Lei n.º 14/24)"
+                  className="hidden md:inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-md border border-amber-400/35 bg-amber-500/15 text-amber-200 whitespace-nowrap"
+                >
+                  Catálogo Local
+                </span>
+              )}
+
+              <div
+                className={`inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-medium px-2 sm:px-2.5 py-1 rounded-md border whitespace-nowrap ${
+                  networkSyncState === 'Online'
+                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200'
+                    : networkSyncState === 'Sincronização Pendente'
+                      ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                      : 'border-rose-400/35 bg-rose-500/15 text-rose-200'
+                }`}
+              >
+                {networkSyncState === 'Online' && (
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                )}
+                {networkSyncState === 'Sincronização Pendente' && (
+                  <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                {networkSyncState === 'Offline' && (
+                  <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {networkSyncState === 'Sincronização Pendente' ? 'Pendente' : networkSyncState}
+                  {pendingWritesCount > 0 ? ` (${pendingWritesCount})` : ''}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                aria-label={mobileMenuOpen ? 'Fechar menu central' : 'Abrir menu central'}
+                className="md:hidden inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-lg text-white hover:bg-white/10"
+              >
+                {mobileMenuOpen ? (
+                  <X className="h-5 w-5" aria-hidden="true" />
+                ) : (
+                  <Menu className="h-5 w-5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </header>
+
+          {showLocalCatalogBadge && (
+            <div className="md:hidden bg-[#081326] text-slate-200 border-b border-amber-500/20 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+              <span className="truncate text-slate-300">
+                Administração Central · {provincesCount && provincesCount > 0 ? provincesCount : 21} Províncias
+              </span>
+              <span
+                title="Catálogo territorial a operar com dados locais de referência (Lei n.º 14/24)"
+                className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-md border border-amber-400/35 bg-amber-500/15 text-amber-200 whitespace-nowrap shrink-0"
+              >
+                Catálogo Local
+              </span>
+            </div>
+          )}
+        </div>
 
         {mobileMenuOpen && (
           <div className="md:hidden fixed inset-0 top-14 z-40 bg-black/50">
             <div className="bg-[#0B1A33] text-white border-t border-white/10 px-4 py-4 space-y-2.5">
               <div className="pb-2 border-b border-white/10 text-xs">
-                <div className="font-semibold text-white">{actor.nome}</div>
+                <div className="font-semibold text-white">{identityLabel}</div>
                 <div className="font-mono text-amber-300">ADMIN_NACIONAL · Âmbito Nacional</div>
               </div>
               {CENTRAL_NAV_ITEMS.map((item) => {

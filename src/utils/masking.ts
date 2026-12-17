@@ -1,8 +1,53 @@
-import type { AnyUserRole, Asset, AuditLog, Movement, PiiRecord } from '../types';
+import type { AnyUserRole, AppUser, Asset, AuditLog, Movement, Personnel, PiiRecord } from '../types';
 
 export const REDACTED_NAME = 'Oculto (Sigilo)';
 export const REDACTED_ID = '—';
 export const PROTECTED_PII_PLACEHOLDER = 'Atribuído (Ref. Protegida)';
+export const OPERATIONAL_SIGILO_LABEL = 'Atribuído (OP-Sigilo)';
+
+const OPERATIONAL_CODENAME_RE = /^OP-[A-Z0-9_-]{2,24}$/i;
+const EXPLICIT_NIP_PATTERN_RE = /\b(?:NIP|MATRICULA|MATRÍCULA)\s*[-:#]?\s*[A-Z0-9-]{3,}/gi;
+
+export function getPersonnelOperationalCodename(personId: string): string {
+  const clean = personId.trim();
+  if (!clean) return 'OP-000000';
+  return `OP-${clean.slice(-6).toUpperCase()}`;
+}
+
+export function isOperationalCodename(value: string | null | undefined): boolean {
+  return Boolean(value && OPERATIONAL_CODENAME_RE.test(value.trim()));
+}
+
+export function isSafeNonCivilCustodianLabel(value: string | null | undefined): boolean {
+  const clean = (value ?? '').trim();
+  if (!clean) return true;
+  if (
+    clean === 'Arrecadação' ||
+    clean === 'Arrecadação SPCB' ||
+    clean === 'Abatido' ||
+    clean === 'Atribuído' ||
+    clean === PROTECTED_PII_PLACEHOLDER ||
+    clean === OPERATIONAL_SIGILO_LABEL ||
+    clean === REDACTED_NAME ||
+    clean === REDACTED_ID ||
+    isOperationalCodename(clean)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function containsExplicitNipPattern(value: string | null | undefined): boolean {
+  if (!value) return false;
+  EXPLICIT_NIP_PATTERN_RE.lastIndex = 0;
+  return EXPLICIT_NIP_PATTERN_RE.test(value);
+}
+
+export function stripExplicitNipPatterns(value: string | null | undefined): string {
+  if (!value) return '';
+  EXPLICIT_NIP_PATTERN_RE.lastIndex = 0;
+  return value.replace(EXPLICIT_NIP_PATTERN_RE, '[NIP-PROTEGIDO]');
+}
 
 export function isAuditorRole(role: AnyUserRole | null | undefined): boolean {
   return role === 'Auditor' || role === 'AUDITOR_NACIONAL' || role === 'AUDITOR_PROVINCIAL';
@@ -18,6 +63,27 @@ export function maskPersonName(
     return REDACTED_NAME;
   }
   return name;
+}
+
+export function formatOperationalCustodianLabel(
+  name: string | null | undefined,
+  personId: string | null | undefined,
+  role: AnyUserRole | null | undefined,
+  canViewPii = true
+): string {
+  const cleanName = (name ?? '').trim();
+  if (cleanName === 'Arrecadação' || cleanName === 'Abatido') {
+    if (!isAuditorRole(role)) return cleanName;
+  }
+  if (isAuditorRole(role)) {
+    return REDACTED_NAME;
+  }
+  if (!canViewPii) {
+    return personId
+      ? `${REDACTED_NAME} · ${getPersonnelOperationalCodename(personId)}`
+      : REDACTED_NAME;
+  }
+  return maskPersonName(name, role, canViewPii);
 }
 
 export function maskMatricula(
@@ -47,6 +113,7 @@ export function maskEmail(
 /**
  * Projecção de serviço para separar PII do canal de auditoria:
  * - Auditores (ou sectores com allowPiiView=false / Nível 1 Contenção) recebem apenas metadados institucionais.
+ * - Operadores sem PII mantêm apenas o ID opaco para referência OP-XXXXXX e integridade de UPDATE.
  * - Administradores/Operadores autorizados hidratam nome/cargo a partir de /pii_records (ou legado).
  */
 export function projectAssetForActor(
@@ -55,10 +122,11 @@ export function projectAssetForActor(
   piiByEntityKey: Map<string, PiiRecord>,
   canViewPii = true
 ): Asset {
-  if (isAuditorRole(role) || !canViewPii) {
+  const auditor = isAuditorRole(role);
+  if (auditor || !canViewPii) {
     return {
       ...asset,
-      responsavelAtualId: null,
+      responsavelAtualId: auditor ? null : asset.responsavelAtualId,
       responsavelAtualNome:
         asset.estado === 'Em Arrecadação'
           ? 'Arrecadação'
@@ -84,10 +152,11 @@ export function projectMovementForActor(
   piiByEntityKey: Map<string, PiiRecord>,
   canViewPii = true
 ): Movement {
-  if (isAuditorRole(role) || !canViewPii) {
+  const auditor = isAuditorRole(role);
+  if (auditor || !canViewPii) {
     return {
       ...movement,
-      responsavelRecebedorId: null,
+      responsavelRecebedorId: auditor ? null : movement.responsavelRecebedorId,
       responsavelRecebedorNome: REDACTED_NAME,
       responsavelRecebedorCargo: REDACTED_ID,
       registadoPorNome: REDACTED_NAME,
@@ -125,4 +194,35 @@ export function projectAuditLogForActor(
     };
   }
   return log;
+}
+
+export function projectPersonnelForActor(
+  person: Personnel,
+  role: AnyUserRole,
+  canViewPii = true
+): Personnel {
+  if (isAuditorRole(role) || !canViewPii) {
+    return {
+      ...person,
+      nomeCompleto: getPersonnelOperationalCodename(person.id),
+      numeroMatricula: REDACTED_ID,
+      cargo: REDACTED_ID,
+    };
+  }
+  return person;
+}
+
+export function projectUserForActor(
+  user: AppUser,
+  role: AnyUserRole,
+  canViewPii = true
+): AppUser {
+  if (isAuditorRole(role) || !canViewPii) {
+    return {
+      ...user,
+      nome: getPersonnelOperationalCodename(user.uid),
+      email: REDACTED_ID,
+    };
+  }
+  return user;
 }

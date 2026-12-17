@@ -24,6 +24,12 @@ import type {
   UpdateUserInput,
 } from '../../../types';
 import {
+  containsExplicitNipPattern,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  isOperationalCodename,
+} from '../../../utils/masking';
+import {
   canAdminModifyUser,
   canManageUsers,
   validateUserScopeAssignment,
@@ -39,7 +45,18 @@ import {
 } from './mappers';
 
 function mapUserDoc(uid: string, data: DocumentData, syncMeta: SyncMetadata): AppUser {
-  const estado = (data.status ?? data.estado ?? 'Ativo') as AppUser['estado'];
+  const rawEstado = typeof data.estado === 'string' ? data.estado : null;
+  const rawStatus = typeof data.status === 'string' ? data.status : null;
+  const isBlockedOrInactive =
+    data.revoked === true ||
+    data.suspended === true ||
+    data.blocked === true ||
+    data.disabled === true ||
+    data.active === false ||
+    (rawEstado !== null && rawEstado !== 'Ativo') ||
+    (rawStatus !== null && rawStatus !== 'Ativo') ||
+    (rawEstado === null && rawStatus === null);
+  const estado: AppUser['estado'] = isBlockedOrInactive ? 'Bloqueado' : 'Ativo';
   return {
     uid,
     nome: String(data.nome ?? ''),
@@ -59,6 +76,13 @@ function mapUserDoc(uid: string, data: DocumentData, syncMeta: SyncMetadata): Ap
       : undefined,
     status: estado,
     estado,
+    rawEstado,
+    rawStatus,
+    revoked: data.revoked === true,
+    suspended: data.suspended === true,
+    blocked: data.blocked === true,
+    disabled: data.disabled === true,
+    active: data.active === false ? false : true,
     createdAt: timestampToIso(data.createdAt),
     updatedAt: timestampToIso(data.updatedAt),
     syncMeta,
@@ -132,14 +156,37 @@ export const firestoreUserRepository: IUserRepository = {
     }
 
     // SUBTREE ou PROVINCE: junta resultados indexados com utilizadores legados da unidade âncora
+    let disposed = false;
+    let fatalEmitted = false;
     let primaryItems: AppUser[] = [];
     let legacyAnchorItems: AppUser[] = [];
+    let unsubPrimary = () => {};
+    let unsubLegacy = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubPrimary();
+      unsubLegacy();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const map = new Map<string, AppUser>();
       for (const u of legacyAnchorItems) map.set(u.uid, u);
       for (const u of primaryItems) map.set(u.uid, u);
       cb.onData(Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt')));
+    };
+
+    const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
+      } catch (wrapped) {
+        cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     };
 
     const primaryQuery =
@@ -157,23 +204,17 @@ export const firestoreUserRepository: IUserRepository = {
 
     const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('nome', 'asc'));
 
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
         primaryItems = snapshot.docs.map((d) => mapUserDoc(d.id, d.data(), extractSyncMetadata(d)));
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    const unsubLegacy = onSnapshot(
+    unsubLegacy = onSnapshot(
       legacyQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -182,24 +223,22 @@ export const firestoreUserRepository: IUserRepository = {
         );
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'users', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    return () => {
-      unsubPrimary();
-      unsubLegacy();
-    };
+    return cleanup;
   },
 
-  async provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string> {
+  async provisionUser(
+    input: ProvisionUserInput,
+    actor: ActorContext,
+    options?: { canViewPii?: boolean }
+  ): Promise<string> {
     if (!canManageUsers(actor.role)) {
       throw new Error('Apenas Administradores podem provisionar utilizadores.');
+    }
+    if (isAuditorRole(actor.role) || options?.canViewPii === false) {
+      throw new Error('Provisionamento nominal bloqueado pela política de sigilo PII deste sector.');
     }
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       throw new Error('Provisionamento de utilizadores requer ligação ativa ao servidor.');
@@ -248,7 +287,39 @@ export const firestoreUserRepository: IUserRepository = {
       input.scopeMode === 'NATIONAL' ? null : input.scopeUnitId ?? input.unidadeId;
     const batch = writeBatch(services.db);
 
+    const isNationalProvisioner =
+      actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL';
+    const operationalAlias = getPersonnelOperationalCodename(createdUid);
+    const civilNome = input.nome.trim();
+    const civilNip = (input.numeroNip?.trim() || 'PENDENTE').toUpperCase();
+
     try {
+      if (isNationalProvisioner) {
+        const dirAuditId = appendAuditToBatch(services.db, batch, {
+          acao: 'DIRECTORY_UPSERT',
+          entidade: 'central_identity_directory',
+          entidadeId: createdUid,
+          unidadeId: input.unidadeId,
+          provinceId: targetUnit.provinceId,
+          unidadeAncestorIds,
+          actor,
+          resumo: `Registo Dicionário Central UID=${createdUid} · Motivo: ${(input.motivo?.trim() || 'Provisionamento administrativo').slice(0, 140)}`,
+        });
+
+        batch.set(doc(services.db, 'central_identity_directory', createdUid), {
+          uid: createdUid,
+          nomeCivil: civilNome,
+          numeroNip: civilNip,
+          unidadeId: input.unidadeId,
+          role: input.role,
+          sessionAlias: operationalAlias,
+          updatedByUid: actor.uid,
+          lastAuditLogId: dirAuditId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       const auditLogId = appendAuditToBatch(services.db, batch, {
         acao: 'USER_PROVISION',
         entidade: 'users',
@@ -257,15 +328,16 @@ export const firestoreUserRepository: IUserRepository = {
         provinceId: targetUnit.provinceId,
         unidadeAncestorIds,
         actor,
-        resumo: `Provisionado: ${input.nome.trim()} (${input.role})`,
+        resumo: `Provisionado: ${operationalAlias} (${input.role})`,
       });
 
       batch.set(doc(services.db, 'users', createdUid), {
         uid: createdUid,
-        nome: input.nome.trim(),
+        nome: isNationalProvisioner ? operationalAlias : civilNome,
         email: input.email.trim().toLowerCase(),
         role: input.role,
         unidadeId: input.unidadeId,
+        ...(isNationalProvisioner ? { centralIdentityRef: createdUid } : {}),
         scopeType: input.scopeType,
         scopeMode: input.scopeMode,
         scopeUnitId: effectiveScopeUnitId,
@@ -285,7 +357,11 @@ export const firestoreUserRepository: IUserRepository = {
     }
   },
 
-  async updateUser(input: UpdateUserInput, actor: ActorContext): Promise<void> {
+  async updateUser(
+    input: UpdateUserInput,
+    actor: ActorContext,
+    options?: { canViewPii?: boolean }
+  ): Promise<void> {
     const check = canAdminModifyUser(actor.uid, input.uid, actor.role);
     if (!check.allowed) {
       throw new Error(check.reason ?? 'Operação não autorizada.');
@@ -321,12 +397,22 @@ export const firestoreUserRepository: IUserRepository = {
       throw new Error(scopeCheck.reason ?? 'Âmbito territorial inválido.');
     }
 
+    const canHandlePii = !isAuditorRole(actor.role) && options?.canViewPii !== false;
     const unidadeAncestorIds = buildUnitAncestorChain(targetUnit);
     const effectiveScopeUnitId =
       input.scopeMode === 'NATIONAL' ? null : input.scopeUnitId ?? input.unidadeId;
     const batch = writeBatch(services.db);
 
+    const shouldUpdateNome =
+      canHandlePii &&
+      Boolean(input.nome.trim()) &&
+      !isOperationalCodename(input.nome) &&
+      !containsExplicitNipPattern(input.nome);
+
     try {
+      const targetDisplayRef = shouldUpdateNome
+        ? input.nome.trim()
+        : getPersonnelOperationalCodename(input.uid);
       const auditLogId = appendAuditToBatch(services.db, batch, {
         acao: 'USER_UPDATE',
         entidade: 'users',
@@ -335,11 +421,12 @@ export const firestoreUserRepository: IUserRepository = {
         provinceId: targetUnit.provinceId,
         unidadeAncestorIds,
         actor,
-        resumo: `Atualização de utilizador: ${input.nome.trim()} -> ${input.role} (${input.estado})`,
+        canViewPii: canHandlePii,
+        resumo: `Atualização de utilizador: ${targetDisplayRef} -> ${input.role} (${input.estado})`,
       });
 
       batch.update(doc(services.db, 'users', input.uid), {
-        nome: input.nome.trim(),
+        ...(shouldUpdateNome ? { nome: input.nome.trim() } : {}),
         role: input.role,
         unidadeId: input.unidadeId,
         scopeType: input.scopeType,

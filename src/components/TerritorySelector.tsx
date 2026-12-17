@@ -13,6 +13,7 @@ interface TerritorySelectorProps {
   disabled?: boolean;
   lockProvince?: boolean;
   lockMunicipality?: boolean;
+  compactInheritedBadges?: boolean;
   onChange: (next: {
     provinceId: ProvinceId;
     municipalityId: string | null;
@@ -31,6 +32,7 @@ export function TerritorySelector({
   disabled = false,
   lockProvince = false,
   lockMunicipality = false,
+  compactInheritedBadges = false,
   onChange,
 }: TerritorySelectorProps) {
   const sourceProvinces = useMemo(
@@ -65,94 +67,162 @@ export function TerritorySelector({
       .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
   }, [communeId, communes, municipalityId]);
 
+  const hasSelectedMun =
+    Boolean(municipalityId) && activeMunicipalities.some((m) => m.id === municipalityId);
+  const hasSelectedProv = availableProvinces.some((p) => p.id === provinceId);
+
+  const resolvedProvinceObj =
+    sourceProvinces.find((p) => p.id === provinceId) ?? null;
+  const resolvedMunicipalityObj = municipalityId
+    ? municipalities.find((m) => m.id === municipalityId) ?? null
+    : null;
+
+  const showCompactProvBadge = compactInheritedBadges && lockProvince;
+  const showCompactMunBadge = compactInheritedBadges && lockMunicipality;
+  const hideDisabledEmptyCommune =
+    compactInheritedBadges && lockMunicipality && (!municipalityId || activeCommunes.length === 0);
+
   return (
     <div className="space-y-2.5">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <div className="min-w-0">
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Província (Lei 14/24)
-          </label>
-          <select
-            value={provinceId}
-            disabled={disabled || lockProvince}
-            onChange={(e) => {
-              const nextProv = e.target.value as ProvinceId;
-              onChange({
-                provinceId: nextProv,
-                municipalityId: null,
-                communeId: null,
-              });
-            }}
-            className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-          >
-            {availableProvinces.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.code})
-              </option>
-            ))}
-          </select>
+      {(showCompactProvBadge || showCompactMunBadge) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {showCompactProvBadge && (
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-[#13233D]">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                Província (Herdado):
+              </span>
+              <span className="font-semibold">
+                {resolvedProvinceObj
+                  ? `${resolvedProvinceObj.name} (${resolvedProvinceObj.code})`
+                  : provinceId}
+              </span>
+            </div>
+          )}
+          {showCompactMunBadge && (
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-[#13233D]">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                Município (Herdado):
+              </span>
+              <span className="font-semibold">
+                {resolvedMunicipalityObj
+                  ? resolvedMunicipalityObj.name
+                  : municipalityId ?? 'Nível Provincial / Sede'}
+              </span>
+            </div>
+          )}
         </div>
+      )}
 
-        <div className="min-w-0">
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Município (Catálogo)
-          </label>
-          <select
-            value={municipalityId ?? ''}
-            disabled={disabled || lockMunicipality || activeMunicipalities.length === 0}
-            onChange={(e) => {
-              const nextMun = e.target.value || null;
-              onChange({
-                provinceId,
-                municipalityId: nextMun,
-                communeId: null,
-              });
-            }}
-            className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-          >
-            <option value="">
-              {activeMunicipalities.length === 0 ? 'Sem municípios carregados' : 'Nível Provincial / Sede'}
-            </option>
-            {activeMunicipalities.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-                {m.isProvincialSeat ? ' (Sede)' : ''}
-              </option>
-            ))}
-          </select>
-        </div>
+      {(!showCompactProvBadge || !showCompactMunBadge || !hideDisabledEmptyCommune) && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {!showCompactProvBadge && (
+            <div className="min-w-0">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Província (Lei 14/24)
+                {lockProvince && (
+                  <span className="ml-1.5 text-[10px] font-semibold text-[#13294B]">· Herdado</span>
+                )}
+              </label>
+              <select
+                value={provinceId}
+                disabled={disabled || lockProvince}
+                onChange={(e) => {
+                  const nextProv = e.target.value as ProvinceId;
+                  onChange({
+                    provinceId: nextProv,
+                    municipalityId: null,
+                    communeId: null,
+                  });
+                }}
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50 disabled:text-slate-600"
+              >
+                {!hasSelectedProv && provinceId && (
+                  <option value={provinceId}>{provinceId}</option>
+                )}
+                {availableProvinces.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-        <div className="min-w-0">
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Comuna (Catálogo)
-          </label>
-          <select
-            value={communeId ?? ''}
-            disabled={disabled || !municipalityId || activeCommunes.length === 0}
-            onChange={(e) => {
-              onChange({
-                provinceId,
-                municipalityId,
-                communeId: e.target.value || null,
-              });
-            }}
-            className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-          >
-            <option value="">
-              {!municipalityId
-                ? 'Selecione município primeiro'
-                : activeCommunes.length === 0
-                  ? 'Sem comunas registadas'
-                  : 'Sede Municipal / Nenhuma'}
-            </option>
-            {activeCommunes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+          {!showCompactMunBadge && (
+            <div className="min-w-0">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Município (Catálogo)
+                {lockMunicipality && (
+                  <span className="ml-1.5 text-[10px] font-semibold text-[#13294B]">· Herdado</span>
+                )}
+              </label>
+              <select
+                value={municipalityId ?? ''}
+                disabled={
+                  disabled ||
+                  lockMunicipality ||
+                  (activeMunicipalities.length === 0 && !hasSelectedMun)
+                }
+                onChange={(e) => {
+                  const nextMun = e.target.value || null;
+                  onChange({
+                    provinceId,
+                    municipalityId: nextMun,
+                    communeId: null,
+                  });
+                }}
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50 disabled:text-slate-600"
+              >
+                <option value="">
+                  {activeMunicipalities.length === 0 ? 'Sem municípios carregados' : 'Nível Provincial / Sede'}
+                </option>
+                {lockMunicipality && municipalityId && !hasSelectedMun && (
+                  <option value={municipalityId}>{municipalityId}</option>
+                )}
+                {activeMunicipalities.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                    {m.isProvincialSeat ? ' (Sede)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {!hideDisabledEmptyCommune && (
+            <div className="min-w-0">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Comuna (Catálogo)
+              </label>
+              <select
+                value={communeId ?? ''}
+                disabled={disabled || !municipalityId || activeCommunes.length === 0}
+                onChange={(e) => {
+                  onChange({
+                    provinceId,
+                    municipalityId,
+                    communeId: e.target.value || null,
+                  });
+                }}
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50 disabled:text-slate-600"
+              >
+                <option value="">
+                  {!municipalityId
+                    ? 'Selecione município primeiro'
+                    : activeCommunes.length === 0
+                      ? 'Sem comunas registadas'
+                      : 'Sede Municipal / Nenhuma'}
+                </option>
+                {activeCommunes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
-      </div>
+      )}
 
       {activeMunicipalities.length === 0 && (
         <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">

@@ -89,6 +89,7 @@ export interface Unit {
   id: string;
   nome: string;
   codigo: string;
+  unitCode?: string;
   provincia: AngolaProvince;
   provinceId: ProvinceId;
   tipoUnidade: UnitType;
@@ -110,6 +111,7 @@ export interface Unit {
 export interface CreateUnitInput {
   nome: string;
   codigo: string;
+  unitCode?: string;
   provincia?: AngolaProvince;
   provinceId: ProvinceId;
   tipoUnidade: UnitType;
@@ -165,6 +167,13 @@ export interface AppUser {
   provinceIds?: ProvinceId[];
   status?: UserStatus;
   estado: UserStatus;
+  rawEstado?: string | null;
+  rawStatus?: string | null;
+  revoked?: boolean;
+  suspended?: boolean;
+  blocked?: boolean;
+  disabled?: boolean;
+  active?: boolean;
   lastAuditLogId?: string;
   createdAt: string;
   updatedAt: string;
@@ -173,6 +182,8 @@ export interface AppUser {
 
 export interface ProvisionUserInput {
   nome: string;
+  numeroNip?: string;
+  motivo?: string;
   email: string;
   password: string;
   role: RoleCode;
@@ -292,7 +303,17 @@ export type AuditAction =
   | 'SECTOR_LOCKDOWN'
   | 'SECTOR_UNLOCK'
   | 'INCIDENT_CREATE'
-  | 'INCIDENT_UPDATE';
+  | 'INCIDENT_UPDATE'
+  | 'TOKEN_ISSUE'
+  | 'TOKEN_REVOKE'
+  | 'TOKEN_CONSUME'
+  | 'DIRECTORY_ACCESS'
+  | 'DIRECTORY_UPSERT'
+  | 'CREDENTIAL_KEY_PUBLISH'
+  | 'CREDENTIAL_REVOKE'
+  | 'CREDENTIAL_CONFIG_UPDATE'
+  | 'DEVICE_REGISTER'
+  | 'DEVICE_REVOKE';
 
 export interface AuditLog {
   id: string;
@@ -309,7 +330,12 @@ export interface AuditLog {
     | 'communes'
     | 'security_policies'
     | 'incidents'
-    | 'incident_routings';
+    | 'incident_routings'
+    | 'activation_codes'
+    | 'central_identity_directory'
+    | 'revocation_list'
+    | 'credential_keys'
+    | 'trusted_devices';
   entidadeId: string;
   unidadeId: string;
   provinceId?: ProvinceId;
@@ -343,6 +369,7 @@ export interface ActorContext {
   uid: string;
   nome: string;
   email: string;
+  sessionAlias?: string;
   role: RoleCode;
   rawRole: AnyUserRole;
   isLegacyCompat: boolean;

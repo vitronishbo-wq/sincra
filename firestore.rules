@@ -24,12 +24,47 @@ service cloud.firestore {
       return id is string && id.matches('^[a-zA-Z0-9_\\-]{1,128}$');
     }
 
+    function isValidSha256Hash(id) {
+      return id is string && id.matches('^[a-f0-9]{64}$');
+    }
+
     function isVerifiedEmail() {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isRevokedOrInactiveStatus(val) {
+      return val in [
+        'SUSPENSO', 'Suspenso', 'SUSPENDED', 'Suspended',
+        'REVOGADO', 'Revogado', 'REVOKED', 'Revoked',
+        'Inativo', 'INATIVO', 'Inativa', 'INATIVA', 'INACTIVE', 'Inactive',
+        'Bloqueado', 'BLOQUEADO', 'BLOCKED', 'Blocked'
+      ];
+    }
+
+    function isLegacyValidProfileP(p) {
+      return p.role in ['Administrador', 'Auditor', 'Operador']
+        && !('scopeMode' in p)
+        && !('scopeType' in p)
+        && !('activationTokenHash' in p)
+        && isValidId(p.get('unidadeId', ''))
+        && isActiveP(p);
+    }
+
+    function isActiveUser() {
+      return isVerifiedActiveUser();
+    }
+
+    function isVerifiedActiveUser() {
+      let u = callerRes();
+      return isVerifiedEmail() && u != null && isActiveP(u.data);
+    }
+
     function userPath(uid) {
       return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function activationCodePath(tokenHash) {
+      return /databases/$(database)/documents/activation_codes/$(tokenHash);
     }
 
     function provincePath(provId) {
@@ -73,7 +108,18 @@ service cloud.firestore {
     }
 
     function isActiveP(p) {
-      return p.estado == 'Ativo' && p.get('status', 'Ativo') == 'Ativo';
+      let estadoVal = p.get('estado', null);
+      let statusVal = p.get('status', null);
+      return p.get('revoked', false) != true
+        && p.get('suspended', false) != true
+        && p.get('blocked', false) != true
+        && p.get('disabled', false) != true
+        && p.get('active', true) == true
+        && !isRevokedOrInactiveStatus(estadoVal)
+        && !isRevokedOrInactiveStatus(statusVal)
+        && (estadoVal == 'Ativo' || statusVal == 'Ativo')
+        && (estadoVal == null || estadoVal == 'Ativo')
+        && (statusVal == null || statusVal == 'Ativo');
     }
 
     function isBootstrapPending() {
@@ -203,7 +249,8 @@ service cloud.firestore {
     }
 
     function pAnchorId(p) {
-      return p.get('scopeUnitId', null) != null ? p.scopeUnitId : p.unidadeId;
+      let su = p.get('scopeUnitId', null);
+      return (su is string && su != '') ? su : p.unidadeId;
     }
 
     function pProvFallback(unitId) {
@@ -311,8 +358,7 @@ service cloud.firestore {
     }
 
     function canReadCatalogAuth() {
-      let u = callerRes();
-      return isVerifiedEmail() && u != null && isActiveP(u.data);
+      return isActiveUser();
     }
 
     function isNationalAdminAuth() {
@@ -583,6 +629,17 @@ service cloud.firestore {
       );
     }
 
+    function isValidUnitCode(code) {
+      return code is string
+        && code.size() >= 8
+        && code.size() <= 32
+        && code.matches('^[A-Z0-9]{2,6}-[A-Z0-9]{2,6}-[A-Z0-9]{2,8}-?[0-9]{2,4}$');
+    }
+
+    function unitCodeRegPath(code) {
+      return /databases/$(database)/documents/unit_code_registry/$(code);
+    }
+
     function isValidUnit(data) {
       return data.keys().hasAll([
           'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade',
@@ -590,13 +647,14 @@ service cloud.firestore {
           'coordenadas', 'estado', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
+          'nome', 'codigo', 'unitCode', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
           'municipalityId', 'communeId', 'unidadeSuperiorId', 'ancestorIds',
           'jurisdictionCommandId', 'delegacaoMunicipalId',
           'coordenadas', 'estado', 'createdAt', 'updatedAt'
         ])
         && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
         && data.codigo is string && data.codigo.size() >= 2 && data.codigo.size() <= 32
+        && (!('unitCode' in data) || isValidUnitCode(data.unitCode))
         && isValidProvinceName(data.provincia)
         && isValidProvinceId(data.provinceId)
         && isValidUnitType(data.tipoUnidade)
@@ -730,15 +788,17 @@ service cloud.firestore {
           'estado', 'status', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'nome', 'email', 'role', 'unidadeId',
+          'uid', 'nome', 'email', 'role', 'unidadeId', 'unitCode', 'centralIdentityRef',
           'scopeType', 'scopeMode', 'scopeUnitId', 'provinceIds', 'unidadeAncestorIds',
-          'estado', 'status', 'lastAuditLogId', 'createdAt', 'updatedAt'
+          'estado', 'status', 'lastAuditLogId', 'activationTokenHash', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
         && isValidRoleCode(data.role)
         && isValidId(data.unidadeId)
+        && (!('unitCode' in data) || isValidUnitCode(data.unitCode))
+        && (!('centralIdentityRef' in data) || data.centralIdentityRef == null || isValidId(data.centralIdentityRef))
         && data.scopeType in ['NATIONAL', 'PROVINCE', 'UNIT']
         && data.scopeMode in ['NATIONAL', 'SUBTREE', 'EXACT']
         && (data.scopeUnitId == null || isValidId(data.scopeUnitId))
@@ -747,9 +807,24 @@ service cloud.firestore {
         && data.estado in ['Ativo', 'Bloqueado']
         && data.status == data.estado
         && (!('lastAuditLogId' in data) || isValidId(data.lastAuditLogId))
+        && (!('activationTokenHash' in data) || isValidSha256Hash(data.activationTokenHash))
         && (data.role != 'ADMIN_NACIONAL' || (data.scopeType == 'NATIONAL' && data.scopeMode == 'NATIONAL'))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt is timestamp;
+    }
+
+    function isOperationalMask(val) {
+      return val is string && (
+        val == 'Atribuído (OP-Sigilo)'
+        || val.matches('^OP-[A-Za-z0-9_-]{2,24}$')
+      );
+    }
+
+    function isSafeInventoryCustodianLabel(val) {
+      return val is string && (
+        val in ['Arrecadação', 'Abatido', 'Atribuído (Ref. Protegida)', 'Arrecadação SPCB', 'Atribuído', 'Ref. Protegida', '']
+        || val.matches('^OP-[A-Za-z0-9_-]{2,24}$')
+      );
     }
 
     function isValidAsset(data) {
@@ -775,6 +850,7 @@ service cloud.firestore {
         && data.unidadeAncestorIds is list
         && (data.responsavelAtualId == null || isValidId(data.responsavelAtualId))
         && data.responsavelAtualNome is string && data.responsavelAtualNome.size() <= 140
+        && isSafeInventoryCustodianLabel(data.responsavelAtualNome)
         && data.piiProtected is bool
         && data.estado in ['Em Arrecadação', 'Atribuído', 'Em Manutenção', 'Abatido', 'Extraviado']
         && data.observacoes is string && data.observacoes.size() <= 500
@@ -834,12 +910,18 @@ service cloud.firestore {
           'MUNICIPALITY_CREATE', 'MUNICIPALITY_UPDATE',
           'COMMUNE_CREATE', 'COMMUNE_UPDATE',
           'POLICY_UPDATE', 'SECTOR_LOCKDOWN', 'SECTOR_UNLOCK',
-          'INCIDENT_CREATE', 'INCIDENT_UPDATE'
+          'INCIDENT_CREATE', 'INCIDENT_UPDATE',
+          'TOKEN_ISSUE', 'TOKEN_REVOKE', 'TOKEN_CONSUME',
+          'DIRECTORY_ACCESS', 'DIRECTORY_UPSERT',
+          'CREDENTIAL_KEY_PUBLISH', 'CREDENTIAL_REVOKE', 'CREDENTIAL_CONFIG_UPDATE',
+          'DEVICE_REGISTER', 'DEVICE_REVOKE'
         ]
         && data.entidade in [
           'units', 'personnel', 'users', 'inventory', 'movements',
           'system', 'provinces', 'municipalities', 'communes',
-          'security_policies', 'incidents', 'incident_routings'
+          'security_policies', 'incidents', 'incident_routings',
+          'activation_codes', 'central_identity_directory',
+          'revocation_list', 'credential_keys', 'trusted_devices'
         ]
         && isValidId(data.entidadeId)
         && isValidId(data.unidadeId)
@@ -1008,7 +1090,8 @@ service cloud.firestore {
     // COLLECTIONS: /provinces, /municipalities, /communes, /territorial_catalog_logs
     // =========================================================================
     match /provinces/{provinceId} {
-      allow get, list: if isValidId(provinceId) && canReadCatalogAuth();
+      allow get: if isValidId(provinceId) && isActiveUser();
+      allow list: if isActiveUser();
 
       allow create: if isValidId(provinceId)
         && isValidProvinceId(provinceId)
@@ -1040,7 +1123,8 @@ service cloud.firestore {
     }
 
     match /municipalities/{munId} {
-      allow get, list: if isValidId(munId) && canReadCatalogAuth();
+      allow get: if isValidId(munId) && isActiveUser();
+      allow list: if isActiveUser();
 
       allow create: if isValidId(munId)
         && isNationalAdminAuth()
@@ -1065,7 +1149,8 @@ service cloud.firestore {
     }
 
     match /communes/{comId} {
-      allow get, list: if isValidId(comId) && canReadCatalogAuth();
+      allow get: if isValidId(comId) && isActiveUser();
+      allow list: if isActiveUser();
 
       allow create: if isValidId(comId)
         && isNationalAdminAuth()
@@ -1090,7 +1175,8 @@ service cloud.firestore {
     }
 
     match /territorial_catalog_logs/{logId} {
-      allow get, list: if isValidId(logId) && isNationalAdminAuth();
+      allow get: if isValidId(logId) && isNationalAdminAuth();
+      allow list: if isNationalAdminAuth();
 
       allow create: if isValidId(logId)
         && isNationalAdminAuth()
@@ -1125,7 +1211,8 @@ service cloud.firestore {
     }
 
     match /sector_esquadra_index/{munId} {
-      allow get, list: if isValidId(munId) && canReadCatalogAuth();
+      allow get: if isValidId(munId) && isActiveUser();
+      allow list: if isActiveUser();
       allow create, update: if isValidId(munId) && allowSectorEsquadraIndexWrite(munId, incoming());
       allow delete: if false;
     }
@@ -1213,6 +1300,11 @@ service cloud.firestore {
         && target.updatedAt == request.time
         && tURes != null
         && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, tUnit)
+        && (
+          target.nome == prev.nome
+          || !isOperationalMask(target.nome)
+          || isOperationalMask(prev.nome)
+        )
         && target.diff(prev).affectedKeys().hasOnly([
           'nome', 'role', 'unidadeId', 'scopeType', 'scopeMode', 'scopeUnitId',
           'provinceIds', 'unidadeAncestorIds', 'estado', 'status', 'lastAuditLogId', 'updatedAt'
@@ -1228,6 +1320,34 @@ service cloud.firestore {
             && canNonNacUpdateUserP(p, target, prev, tProv, tAnc)
           )
         );
+    }
+
+    function allowUserCreateByActivationToken(userId, target) {
+      let tokHash = target.get('activationTokenHash', '');
+      let codeRes = isValidSha256Hash(tokHash) ? get(activationCodePath(tokHash)) : null;
+      let codeAfter = isValidSha256Hash(tokHash) ? getAfter(activationCodePath(tokHash)) : null;
+      let unitRes = get(unitPath(target.unidadeId));
+      return request.auth != null
+        && userId == request.auth.uid
+        && isValidSha256Hash(tokHash)
+        && codeRes != null
+        && codeAfter != null
+        && unitRes != null
+        && !codeRes.data.used
+        && !codeRes.data.revoked
+        && codeRes.data.expiraEm > request.time
+        && codeAfter.data.used == true
+        && codeAfter.data.usedByUid == request.auth.uid
+        && codeAfter.data.revoked == false
+        && target.role == codeRes.data.role
+        && target.unidadeId == codeRes.data.unidadeId
+        && target.scopeType == codeRes.data.scopeType
+        && target.scopeMode == codeRes.data.scopeMode
+        && target.scopeUnitId == codeRes.data.scopeUnitId
+        && target.provinceIds == codeRes.data.provinceIds
+        && target.estado == 'Ativo'
+        && target.status == 'Ativo'
+        && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, unitRes.data);
     }
 
     match /users/{userId} {
@@ -1259,6 +1379,7 @@ service cloud.firestore {
             && incoming().unidadeAncestorIds == [getAfter(bootstrapPath()).data.firstUnitId]
           )
           || allowUserCreateByAdmin(userId, incoming())
+          || allowUserCreateByActivationToken(userId, incoming())
         );
 
       allow update: if request.auth != null
@@ -1274,8 +1395,9 @@ service cloud.firestore {
     // COLLECTION: /units/{unitId} (ORGANIC TOPOLOGY, DUAL ANCHORING & SUBTREE REORG)
     // =========================================================================
     function checkUnitGeoRefs(target, skipUnchanged, prev) {
-      let munChanged = !skipUnchanged || target.municipalityId != prev.get('municipalityId', null);
-      let comChanged = !skipUnchanged || target.communeId != prev.get('communeId', null);
+      let provChanged = !skipUnchanged || target.provinceId != resolveUnitProvinceId(prev);
+      let munChanged = provChanged || target.municipalityId != prev.get('municipalityId', null);
+      let comChanged = munChanged || target.communeId != prev.get('communeId', null);
       return (target.municipalityId == null || !munChanged || validMunRef(target.municipalityId, target.provinceId))
         && (target.communeId == null || (target.municipalityId != null && (!comChanged || validComRef(target.communeId, target.municipalityId, target.provinceId))));
     }
@@ -1306,6 +1428,27 @@ service cloud.firestore {
         && isValidDualAnchorJurRes(target, supData, supId, jurId, getAfter(unitPath(jurId)));
     }
 
+    function isValidOutraJur(target, supData, supId, jurId) {
+      let jr = getAfter(unitPath(jurId));
+      let jMun = jr != null ? jr.data.get('municipalityId', null) : null;
+      return jr != null
+        && jr.data.get('tipoUnidade', '') == 'COMANDO_MUNICIPAL'
+        && (target.estado != 'Ativa' || jr.data.get('estado', 'Ativa') == 'Ativa')
+        && unitMatchesProvince(jr.data, target.provinceId)
+        && (supData.get('municipalityId', null) == null || jMun == supData.get('municipalityId', null))
+        && (jMun == null || target.municipalityId == jMun)
+        && (supData.get('tipoUnidade', '') != 'COMANDO_MUNICIPAL' || jurId == supId);
+    }
+
+    function isValidOutraTopology(target, supData, supId, jurId) {
+      let supType = supData.get('tipoUnidade', '');
+      let supMun = supData.get('municipalityId', null);
+      return supType != 'POSTO_POLICIAL'
+        && (supType != 'COMANDO_MUNICIPAL' || (target.municipalityId == supMun && (jurId == '' || jurId == supId)))
+        && (!(supType in ['ESQUADRA', 'PROTECCAO_CIVIL', 'UNIDADE_EXECUTIVA']) || target.municipalityId == supMun)
+        && (jurId == '' || isValidOutraJur(target, supData, supId, jurId));
+    }
+
     function isValidUnitWithParentTopology(unitId, target, prev, isUpdate, supData) {
       let supId = target.unidadeSuperiorId;
       let supType = supData.get('tipoUnidade', '');
@@ -1315,34 +1458,40 @@ service cloud.firestore {
       let t = target.tipoUnidade;
       let legacyParentKept = isUpdate && prev.get('tipoUnidade', '') == t && prev.get('unidadeSuperiorId', null) == supId;
       return supId != unitId
+        && jurId != unitId
         && supAnc is list
         && !(unitId in supAnc)
         && target.ancestorIds == supAnc.concat([supId])
         && (target.estado != 'Ativa' || supData.get('estado', 'Ativa') == 'Ativa')
         && (
-          t in ['COMANDO_PROVINCIAL', 'OUTRA_UNIDADE']
+          t == 'COMANDO_PROVINCIAL'
+          || (t == 'OUTRA_UNIDADE' && supType == 'COMANDO_NACIONAL')
           || (t == 'DIRECCAO_PROVINCIAL' && supType == 'COMANDO_NACIONAL')
-          || (t == 'COMANDO_MUNICIPAL' && legacyParentKept)
+          || (t == 'COMANDO_MUNICIPAL' && legacyParentKept && target.provinceId == resolveUnitProvinceId(prev))
           || unitMatchesProvince(supData, target.provinceId)
         )
         && (
-          (t == 'COMANDO_PROVINCIAL' && supType == 'COMANDO_NACIONAL')
-          || (t == 'DIRECCAO_PROVINCIAL' && supType in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL'])
-          || (t == 'COMANDO_MUNICIPAL' && target.municipalityId != null && (legacyParentKept || supType == 'COMANDO_PROVINCIAL'))
+          (t == 'COMANDO_PROVINCIAL' && supType == 'COMANDO_NACIONAL' && jurId == '')
+          || (t == 'DIRECCAO_PROVINCIAL' && supType in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL'] && jurId == '')
+          || (t == 'COMANDO_MUNICIPAL' && jurId == '' && target.municipalityId != null && (legacyParentKept || supType == 'COMANDO_PROVINCIAL'))
           || (t == 'ESQUADRA' && supType == 'COMANDO_MUNICIPAL'
               && target.municipalityId != null && target.municipalityId == supData.get('municipalityId', null)
               && (jurId == '' || jurId == supId))
           || (t == 'POSTO_POLICIAL' && (
-              (supType == 'ESQUADRA' && target.municipalityId == supData.get('municipalityId', null))
+              (supType == 'ESQUADRA'
+                  && (legacyParentKept || target.municipalityId != null)
+                  && target.municipalityId == supData.get('municipalityId', null)
+                  && (jurId == '' || jurId == supData.get('jurisdictionCommandId', supData.get('unidadeSuperiorId', ''))))
               || (supType == 'COMANDO_MUNICIPAL'
                   && target.municipalityId != null
                   && target.municipalityId == supData.get('municipalityId', null)
+                  && (jurId == '' || jurId == supId)
                   && isValidPostoUnderMun(target))
             ))
           || (isDualAnchoredType(t)
               && supType in ['DIRECCAO_PROVINCIAL', 'COMANDO_MUNICIPAL']
               && isValidDualAnchor(target, supData, supId, jurId))
-          || (t == 'OUTRA_UNIDADE' && supType != 'POSTO_POLICIAL')
+          || (t == 'OUTRA_UNIDADE' && isValidOutraTopology(target, supData, supId, jurId))
         );
     }
 
@@ -1360,8 +1509,12 @@ service cloud.firestore {
     function isValidUnitTopologyRules(unitId, target, prev, isUpdate) {
       let supId = target.unidadeSuperiorId;
       let t = target.tipoUnidade;
-      return (
-          (supId == null && target.ancestorIds.size() == 0 && t in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL', 'OUTRA_UNIDADE'])
+      let jurRaw = resolveUnitJurId(target);
+      let jurId = jurRaw is string ? jurRaw : '';
+      return !(unitId in target.ancestorIds)
+        && (
+          (supId == null && target.ancestorIds.size() == 0 && t in ['COMANDO_NACIONAL', 'COMANDO_PROVINCIAL', 'OUTRA_UNIDADE']
+            && (jurId == '' || (t == 'OUTRA_UNIDADE' && jurId != unitId)))
           || (supId != null && checkParentTopology(unitId, target, prev, isUpdate, getAfter(unitPath(supId))))
         )
         && (t != 'ESQUADRA' || target.estado != 'Ativa' || target.municipalityId == null || isEsquadraIndexedActive(unitId, target.municipalityId));
@@ -1403,7 +1556,9 @@ service cloud.firestore {
           || (
             (isAdminMunP(p) || isLegacyExactAdminP(p))
             && target.provinceId in pProvIds(p)
-            && (isAdminMunP(p) ? unitHasAnchor(unitId, prev, pAnchorId(p)) : unitId == p.unidadeId)
+            && (isAdminMunP(p)
+                ? (unitHasAnchor(unitId, prev, pAnchorId(p)) && unitHasAnchor(unitId, target, pAnchorId(p)))
+                : unitId == p.unidadeId)
           )
         );
     }
@@ -1417,6 +1572,24 @@ service cloud.firestore {
       return oldSi == null || !(unitId in oldSi.data.get('activeEsquadraIds', []));
     }
 
+    function checkUnitCodeOnUpdate(unitId, target, prev) {
+      let prevCode = prev.get('unitCode', '');
+      let nextCode = target.get('unitCode', '');
+      let reg = (prevCode == '' && nextCode != '') ? getAfter(unitCodeRegPath(nextCode)) : null;
+      return prevCode != ''
+        ? nextCode == prevCode
+        : (
+          !('unitCode' in target)
+          || (isValidUnitCode(nextCode) && reg != null && reg.data.unitId == unitId)
+        );
+    }
+
+    function hasAtomicUnitCodeClaim(unitId, target) {
+      let code = target.get('unitCode', '');
+      let reg = isValidUnitCode(code) ? getAfter(unitCodeRegPath(code)) : null;
+      return ('unitCode' in target) && reg != null && reg.data.unitId == unitId;
+    }
+
     function allowUnitUpdate(unitId, target, prev) {
       let u = callerRes();
       let oldEsquadraDeactivated = prev.get('tipoUnidade', '') == 'ESQUADRA'
@@ -1428,11 +1601,12 @@ service cloud.firestore {
         && (target.estado == 'Ativa' ? isActiveProvinceRef(target.provinceId) : existsProvinceRef(target.provinceId))
         && checkUnitGeoRefs(target, true, prev)
         && isValidUnitTopologyRules(unitId, target, prev, true)
+        && checkUnitCodeOnUpdate(unitId, target, prev)
         && (!oldEsquadraDeactivated || isOldEsquadraCleared(unitId, prev.municipalityId))
         && (!('createdAt' in prev) || target.createdAt == prev.createdAt)
         && target.updatedAt == request.time
         && target.diff(prev).affectedKeys().hasOnly([
-          'nome', 'codigo', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
+          'nome', 'codigo', 'unitCode', 'provincia', 'provinceId', 'tipoUnidade', 'branchType',
           'municipalityId', 'communeId', 'unidadeSuperiorId', 'ancestorIds',
           'jurisdictionCommandId', 'delegacaoMunicipalId',
           'coordenadas', 'estado', 'updatedAt'
@@ -1449,6 +1623,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && checkUnitGeoRefs(incoming(), false, {})
+        && hasAtomicUnitCodeClaim(unitId, incoming())
         && (
           allowUnitCreate(unitId, incoming())
           || (
@@ -1468,6 +1643,38 @@ service cloud.firestore {
         && allowUnitUpdate(unitId, incoming(), existing());
 
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // COLLECTION: /unit_code_registry/{unitCode} (ATOMIC UNIQUENESS LOCK)
+    // =========================================================================
+    function allowUnitCodeRegCreate(unitCode, target) {
+      let afterUnit = getAfter(unitPath(target.unitId));
+      let prevUnit = exists(unitPath(target.unitId)) ? get(unitPath(target.unitId)) : null;
+      let u = callerRes();
+      return isValidUnitCode(unitCode)
+        && target.keys().hasAll(['unitCode', 'unitId', 'createdAt'])
+        && target.keys().hasOnly(['unitCode', 'unitId', 'provinceId', 'createdByUid', 'createdAt'])
+        && target.unitCode == unitCode
+        && isValidId(target.unitId)
+        && (!('provinceId' in target) || isValidProvinceId(target.provinceId))
+        && (!('createdByUid' in target) || target.createdByUid == request.auth.uid)
+        && target.createdAt == request.time
+        && afterUnit != null
+        && afterUnit.data.get('unitCode', '') == unitCode
+        && (prevUnit == null || prevUnit.data.get('unitCode', '') == '')
+        && isVerifiedEmail()
+        && (
+          (u != null && isActiveP(u.data) && isAnyAdminP(u.data) && !isLegacyExactAdminP(u.data))
+          || (isBootstrapPending() && existsAfter(bootstrapPath()) && getAfter(bootstrapPath()).data.firstUnitId == target.unitId)
+        );
+    }
+
+    match /unit_code_registry/{unitCode} {
+      allow get: if isValidUnitCode(unitCode) && isVerifiedActiveUser();
+      allow list: if isVerifiedActiveUser();
+      allow create: if allowUnitCodeRegCreate(unitCode, incoming());
+      allow update, delete: if false;
     }
 
     // =========================================================================
@@ -1494,17 +1701,41 @@ service cloud.firestore {
         && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
 
+    function isStoredPiiCivilCustodian(val) {
+      return val is string
+        && val != ''
+        && !(val in ['Arrecadação', 'Abatido', 'Atribuído', 'Ref. Protegida'])
+        && !isOperationalMask(val);
+    }
+
+    function allowPiiInventoryCustodianChanged(entityId) {
+      let prevInv = get(/databases/$(database)/documents/inventory/$(entityId));
+      let afterInv = getAfter(/databases/$(database)/documents/inventory/$(entityId));
+      return prevInv != null
+        && afterInv != null
+        && afterInv.data.responsavelAtualId != prevInv.data.responsavelAtualId;
+    }
+
     function allowPiiUpdate(target, prev) {
       let u = callerRes();
       let p = u != null ? u.data : {};
       let uRes = get(unitPath(target.unidadeId));
       let uDoc = uRes != null ? uRes.data : {};
       let jurId = resolveUnitJurId(uDoc);
+      let clobberingCivilName =
+        isStoredPiiCivilCustodian(prev.responsavelNome)
+        && isOperationalMask(target.responsavelNome)
+        && target.responsavelNome != prev.responsavelNome;
       return isVerifiedEmail()
         && u != null
         && uRes != null
+        && prev.entityType != 'audit_logs'
         && target.entityType == prev.entityType
         && target.entityId == prev.entityId
+        && (
+          !clobberingCivilName
+          || (target.entityType == 'inventory' && allowPiiInventoryCustodianChanged(target.entityId))
+        )
         && (isAdminNacP(p) || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
         && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
     }
@@ -1512,6 +1743,15 @@ service cloud.firestore {
     function canReadNonAuditorScopedAuth(d) {
       let u = callerRes();
       return isVerifiedEmail() && u != null && !isAuditorP(u.data) && canReadScopedP(u.data, d);
+    }
+
+    function allowTokenConsumePiiAudit(target) {
+      let afterUser = getAfter(userPath(request.auth.uid));
+      return request.auth != null
+        && target.entityType == 'audit_logs'
+        && afterUser != null
+        && afterUser.data.get('activationTokenHash', '') != ''
+        && target.unidadeId == afterUser.data.unidadeId;
     }
 
     match /pii_records/{piiId} {
@@ -1531,6 +1771,7 @@ service cloud.firestore {
             && incoming().entityType == 'audit_logs'
             && incoming().unidadeId == getAfter(bootstrapPath()).data.firstUnitId
           )
+          || allowTokenConsumePiiAudit(incoming())
         );
 
       allow update: if isValidId(piiId)
@@ -1698,6 +1939,11 @@ service cloud.firestore {
         && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (incoming().responsavelAtualId == null || exists(/databases/$(database)/documents/personnel/$(incoming().responsavelAtualId)))
+        && (
+          existing().responsavelAtualId == null
+          || incoming().estado in ['Em Arrecadação', 'Abatido']
+          || incoming().responsavelAtualId != null
+        )
         && allowInventoryUpdate(incoming(), existing());
 
       allow delete: if false;
@@ -1810,7 +2056,8 @@ service cloud.firestore {
     // COLLECTION: /security_policies/{policyId} (CENTRAL ADMIN ONLY WRITE)
     // =========================================================================
     match /security_policies/{policyId} {
-      allow get, list: if isValidId(policyId) && canReadCatalogAuth();
+      allow get: if isValidId(policyId) && canReadCatalogAuth();
+      allow list: if canReadCatalogAuth();
 
       allow create: if isValidId(policyId)
         && isNationalAdminAuth()
@@ -1960,9 +2207,13 @@ service cloud.firestore {
         && u != null
         && uRes != null
         && (
-          (isNac && target.entidade in ['security_policies', 'provinces', 'municipalities', 'communes', 'units'] && isActiveP(p))
+          (isNac && target.entidade in [
+            'security_policies', 'provinces', 'municipalities', 'communes', 'units',
+            'activation_codes', 'central_identity_directory', 'revocation_list',
+            'credential_keys', 'trusted_devices'
+          ] && isActiveP(p))
           || (
-            (isNac || target.acao == 'INCIDENT_CREATE' || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
+            (isNac || target.acao in ['INCIDENT_CREATE', 'DEVICE_REGISTER', 'DEVICE_REVOKE'] || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
             && allowUnitScopedDocWriteP(
               p,
               target.unidadeId,
@@ -1972,6 +2223,18 @@ service cloud.firestore {
             )
           )
         );
+    }
+
+    function allowActivationConsumeAudit(target) {
+      let afterUser = getAfter(userPath(request.auth.uid));
+      return request.auth != null
+        && target.acao == 'TOKEN_CONSUME'
+        && target.entidade == 'activation_codes'
+        && target.actorUid == request.auth.uid
+        && afterUser != null
+        && afterUser.data.get('activationTokenHash', '') == target.entidadeId
+        && target.unidadeId == afterUser.data.unidadeId
+        && existsAfter(activationCodePath(target.entidadeId));
     }
 
     match /audit_logs/{logId} {
@@ -1990,9 +2253,348 @@ service cloud.firestore {
             && incoming().acao == 'BOOTSTRAP_ADMIN'
             && incoming().actorRole == 'ADMIN_NACIONAL'
           )
+          || allowActivationConsumeAudit(incoming())
         );
 
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // ZERO TRUST: /activation_codes/{tokenHash} & /activation_code_registry
+    // =========================================================================
+    function isValidActivationCode(data, tokenHash) {
+      return data.keys().hasAll([
+          'tokenHash', 'unidadeId', 'role', 'scopeType', 'scopeMode',
+          'scopeUnitId', 'provinceIds', 'expiraEm', 'revoked', 'used',
+          'usedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'tokenHash', 'unidadeId', 'unitCode', 'centralIdentityRef', 'role', 'scopeType', 'scopeMode',
+          'scopeUnitId', 'provinceIds', 'expiraEm', 'revoked', 'used',
+          'usedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.tokenHash == tokenHash
+        && isValidSha256Hash(tokenHash)
+        && isValidId(data.unidadeId)
+        && (!('unitCode' in data) || isValidUnitCode(data.unitCode))
+        && (!('centralIdentityRef' in data) || data.centralIdentityRef == null || isValidId(data.centralIdentityRef))
+        && isValidRoleCode(data.role)
+        && data.scopeType in ['NATIONAL', 'PROVINCE', 'UNIT']
+        && data.scopeMode in ['NATIONAL', 'SUBTREE', 'EXACT']
+        && (data.scopeUnitId == null || isValidId(data.scopeUnitId))
+        && data.provinceIds is list
+        && data.expiraEm is timestamp
+        && data.revoked is bool
+        && data.used is bool
+        && (data.usedByUid == null || isValidId(data.usedByUid))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function allowActivationConsume(tokenHash, target, prev) {
+      let afterUser = getAfter(userPath(request.auth.uid));
+      return request.auth != null
+        && !prev.used
+        && !prev.revoked
+        && prev.expiraEm > request.time
+        && target.used == true
+        && target.usedByUid == request.auth.uid
+        && target.revoked == false
+        && target.updatedAt == request.time
+        && target.diff(prev).affectedKeys().hasOnly(['used', 'usedByUid', 'updatedAt'])
+        && afterUser != null
+        && afterUser.data.get('activationTokenHash', '') == tokenHash;
+    }
+
+    match /activation_codes/{tokenHash} {
+      allow list: if false;
+      allow get: if isValidSha256Hash(tokenHash) && (
+        isNationalAdminAuth()
+        || (!existing().used && !existing().revoked && existing().expiraEm > request.time)
+      );
+
+      allow create: if isValidSha256Hash(tokenHash)
+        && isNationalAdminAuth()
+        && isValidActivationCode(incoming(), tokenHash)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().used == false
+        && incoming().revoked == false
+        && incoming().usedByUid == null
+        && incoming().expiraEm > request.time
+        && exists(unitPath(incoming().unidadeId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidSha256Hash(tokenHash)
+        && isValidActivationCode(incoming(), tokenHash)
+        && (
+          (
+            isNationalAdminAuth()
+            && incoming().revoked == true
+            && incoming().used == existing().used
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+          )
+          || allowActivationConsume(tokenHash, incoming(), existing())
+        );
+
+      allow delete: if false;
+    }
+
+    match /activation_code_registry/{tokenHash} {
+      allow get: if isValidSha256Hash(tokenHash) && isNationalAdminAuth();
+      allow list: if isNationalAdminAuth();
+
+      allow create: if isValidSha256Hash(tokenHash)
+        && isNationalAdminAuth()
+        && incoming().keys().hasAll([
+          'tokenFingerprint', 'targetLabel', 'unidadeId', 'role',
+          'scopeType', 'scopeMode', 'scopeUnitId', 'provinceIds',
+          'expiraEm', 'revoked', 'used', 'usedByUid', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidSha256Hash(tokenHash) && (
+        (
+          isNationalAdminAuth()
+          && incoming().revoked == true
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+        )
+        || (
+          request.auth != null
+          && !existing().used
+          && !existing().revoked
+          && incoming().used == true
+          && incoming().usedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'updatedAt'])
+          && existsAfter(userPath(request.auth.uid))
+          && getAfter(userPath(request.auth.uid)).data.get('activationTokenHash', '') == tokenHash
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // ZERO TRUST: /central_identity_directory/{uid} (NO LIST / ADMIN_NACIONAL ONLY)
+    // =========================================================================
+    function isValidCentralIdentity(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'nomeCivil', 'numeroNip', 'unidadeId', 'role',
+          'sessionAlias', 'updatedByUid', 'lastAuditLogId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'nomeCivil', 'numeroNip', 'unidadeId', 'role',
+          'sessionAlias', 'updatedByUid', 'lastAuditLogId', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.nomeCivil is string && data.nomeCivil.size() >= 2 && data.nomeCivil.size() <= 140
+        && data.numeroNip is string && data.numeroNip.size() >= 2 && data.numeroNip.size() <= 40
+        && isValidId(data.unidadeId)
+        && isValidRoleCode(data.role)
+        && data.sessionAlias is string && data.sessionAlias.size() >= 2 && data.sessionAlias.size() <= 40
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.lastAuditLogId)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    match /central_identity_directory/{uid} {
+      allow list: if false;
+      allow get: if isValidId(uid) && isNationalAdminAuth();
+
+      allow create: if isValidId(uid)
+        && isNationalAdminAuth()
+        && isValidCentralIdentity(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasValidEntityAuditLog('central_identity_directory', uid, incoming().lastAuditLogId, ['DIRECTORY_UPSERT']);
+
+      allow update: if isValidId(uid)
+        && isNationalAdminAuth()
+        && isValidCentralIdentity(incoming(), uid)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && hasValidEntityAuditLog('central_identity_directory', uid, incoming().lastAuditLogId, ['DIRECTORY_UPSERT']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // ZERO TRUST: /credential_keys, /revocation_list, /credential_config
+    // =========================================================================
+    function isValidCredentialKey(data, keyVersion) {
+      return data.keys().hasAll([
+          'keyVersion', 'algorithm', 'jwk', 'active',
+          'createdByUid', 'lastAuditLogId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'keyVersion', 'algorithm', 'jwk', 'active',
+          'createdByUid', 'lastAuditLogId', 'createdAt', 'updatedAt'
+        ])
+        && data.keyVersion == keyVersion
+        && data.algorithm == 'ECDSA_P256_SHA256'
+        && data.jwk is map
+        && data.jwk.get('kty', '') == 'EC'
+        && data.jwk.get('crv', '') == 'P-256'
+        && !('d' in data.jwk)
+        && data.active is bool
+        && data.createdByUid == request.auth.uid
+        && isValidId(data.lastAuditLogId)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    match /credential_keys/{keyVersion} {
+      allow get, list: if isVerifiedActiveUser();
+
+      allow create: if isValidId(keyVersion)
+        && isNationalAdminAuth()
+        && isValidCredentialKey(incoming(), keyVersion)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && hasValidEntityAuditLog('credential_keys', keyVersion, incoming().lastAuditLogId, ['CREDENTIAL_KEY_PUBLISH']);
+
+      allow update: if isValidId(keyVersion)
+        && isNationalAdminAuth()
+        && isValidCredentialKey(incoming(), keyVersion)
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
+        && hasValidEntityAuditLog('credential_keys', keyVersion, incoming().lastAuditLogId, ['CREDENTIAL_KEY_PUBLISH']);
+
+      allow delete: if false;
+    }
+
+    function isValidRevocationEntry(data, credentialId) {
+      return data.keys().hasAll([
+          'credentialId', 'revoked', 'reason', 'unitId',
+          'revokedByUid', 'lastAuditLogId', 'revokedAt'
+        ])
+        && data.keys().hasOnly([
+          'credentialId', 'revoked', 'reason', 'unitId',
+          'revokedByUid', 'lastAuditLogId', 'revokedAt'
+        ])
+        && data.credentialId == credentialId
+        && data.revoked is bool
+        && data.reason is string && data.reason.size() >= 4 && data.reason.size() <= 240
+        && isValidId(data.unitId)
+        && data.revokedByUid == request.auth.uid
+        && isValidId(data.lastAuditLogId)
+        && data.revokedAt is timestamp;
+    }
+
+    match /revocation_list/{credentialId} {
+      allow get, list: if isVerifiedActiveUser();
+
+      allow create, update: if isValidId(credentialId)
+        && isNationalAdminAuth()
+        && isValidRevocationEntry(incoming(), credentialId)
+        && incoming().revokedAt == request.time
+        && hasValidEntityAuditLog('revocation_list', credentialId, incoming().lastAuditLogId, ['CREDENTIAL_REVOKE']);
+
+      allow delete: if false;
+    }
+
+    function isValidCredentialConfig(data) {
+      return data.keys().hasAll([
+          'id', 'standardMaxAgeHours', 'remoteMaxAgeHours',
+          'updatedByUid', 'lastAuditLogId', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'standardMaxAgeHours', 'remoteMaxAgeHours',
+          'updatedByUid', 'lastAuditLogId', 'updatedAt'
+        ])
+        && data.id == 'global'
+        && data.standardMaxAgeHours is int && data.standardMaxAgeHours >= 1 && data.standardMaxAgeHours <= 72
+        && data.remoteMaxAgeHours is int && data.remoteMaxAgeHours >= data.standardMaxAgeHours && data.remoteMaxAgeHours <= 168
+        && data.updatedByUid == request.auth.uid
+        && isValidId(data.lastAuditLogId)
+        && data.updatedAt == request.time;
+    }
+
+    match /credential_config/{docId} {
+      allow list: if false;
+      allow get: if docId == 'global' && isVerifiedActiveUser();
+
+      allow create, update: if docId == 'global'
+        && isNationalAdminAuth()
+        && isValidCredentialConfig(incoming())
+        && hasValidEntityAuditLog('credential_keys', 'global', incoming().lastAuditLogId, ['CREDENTIAL_CONFIG_UPDATE']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // ZERO TRUST: /trusted_devices/{deviceId}
+    // =========================================================================
+    function isValidTrustedDevice(data, deviceId) {
+      return data.keys().hasAll([
+          'deviceId', 'uid', 'label', 'publicKeyFingerprint', 'publicKeyJwk',
+          'status', 'revokedReason', 'lastSeen', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId', 'uid', 'label', 'publicKeyFingerprint', 'publicKeyJwk',
+          'status', 'revokedReason', 'lastSeen', 'createdAt', 'updatedAt'
+        ])
+        && data.deviceId == deviceId
+        && isValidId(data.uid)
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 100
+        && data.publicKeyFingerprint is string && data.publicKeyFingerprint.size() >= 8 && data.publicKeyFingerprint.size() <= 64
+        && data.publicKeyJwk is map
+        && data.publicKeyJwk.get('kty', '') == 'EC'
+        && !('d' in data.publicKeyJwk)
+        && data.status in ['ACTIVE', 'REVOKED']
+        && (data.revokedReason == null || (data.revokedReason is string && data.revokedReason.size() <= 240))
+        && data.lastSeen is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /trusted_devices/{deviceId} {
+      allow get: if isValidId(deviceId) && (
+        isNationalAdminAuth()
+        || (isVerifiedActiveUser() && existing().uid == request.auth.uid)
+      );
+      allow list: if isNationalAdminAuth()
+        || (isVerifiedActiveUser() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(deviceId)
+        && isVerifiedActiveUser()
+        && isValidTrustedDevice(incoming(), deviceId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'ACTIVE'
+        && incoming().revokedReason == null
+        && incoming().lastSeen == request.time
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(deviceId)
+        && isValidTrustedDevice(incoming(), deviceId)
+        && incoming().uid == existing().uid
+        && incoming().publicKeyFingerprint == existing().publicKeyFingerprint
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedActiveUser()
+            && existing().uid == request.auth.uid
+            && existing().status == 'ACTIVE'
+            && incoming().status == 'ACTIVE'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'lastSeen', 'updatedAt'])
+          )
+          || (
+            (isNationalAdminAuth() || (isVerifiedActiveUser() && existing().uid == request.auth.uid))
+            && incoming().status == 'REVOKED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedReason', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
     }
   }
 }

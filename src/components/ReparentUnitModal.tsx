@@ -11,6 +11,8 @@ import {
   type Unit,
 } from '../types';
 import { isUnitWithinScope } from '../utils/permissions';
+import { formatUnitOptionLabel, getUnitCode } from '../utils/unitCode';
+import { UnitInlinePicker } from './UnitInlinePicker';
 import {
   getAllowedParentTypesForUnitType,
   hasActiveEsquadraInMunicipality,
@@ -167,14 +169,17 @@ export function ReparentUnitModal({
               Reorganizar Subárvore Orgânica
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              {unit.nome} ({unit.codigo}) · {UNIT_TYPE_LABELS[unit.tipoUnidade]}
+              {formatUnitOptionLabel(unit)} · {UNIT_TYPE_LABELS[unit.tipoUnidade]}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Código orgânico histórico <span className="font-mono font-semibold text-[#13233D]">[{getUnitCode(unit)}]</span> é preservado após reorganização.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -185,26 +190,28 @@ export function ReparentUnitModal({
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Nova Unidade Superior (Subordinação Orgânica)
             </label>
-            <select
+            <UnitInlinePicker
               value={newParentId}
-              onChange={(e) => {
-                const nextId = e.target.value;
+              onChange={(nextId) => {
                 setNewParentId(nextId);
                 const nextParent = nextId ? unitMap.get(nextId) : null;
                 if (nextParent?.tipoUnidade === 'COMANDO_MUNICIPAL') {
                   setNewJurisdictionCommandId(nextParent.id);
                 }
               }}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-            >
-              {allowRootOption && <option value="">Sem superior (Raiz Provincial)</option>}
-              {!allowRootOption && <option value="">Seleccione o novo superior orgânico...</option>}
-              {candidateParents.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.nome} ({p.codigo} · {UNIT_TYPE_LABELS[p.tipoUnidade]})
-                </option>
-              ))}
-            </select>
+              units={candidateParents}
+              allUnits={units}
+              provinces={provinces}
+              municipalities={municipalities}
+              emptyOption={{
+                value: '',
+                label: allowRootOption
+                  ? 'Sem superior (Raiz Provincial)'
+                  : 'Seleccione o novo superior orgânico...',
+              }}
+              ariaLabel="Nova Unidade Superior"
+              formatOptionSubtitle={(p) => UNIT_TYPE_LABELS[p.tipoUnidade]}
+            />
           </div>
 
           {dualAnchored && selectedParent?.tipoUnidade !== 'COMANDO_MUNICIPAL' && (
@@ -212,19 +219,22 @@ export function ReparentUnitModal({
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Âncora Operacional Territorial (Delegação / Comando Municipal)
               </label>
-              <select
+              <UnitInlinePicker
                 value={newJurisdictionCommandId}
-                onChange={(e) => setNewJurisdictionCommandId(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-              >
-                <option value="">Seleccione a Delegação / Comando Municipal...</option>
-                {candidateJurisdictionCommands.map((cmd) => (
-                  <option key={cmd.id} value={cmd.id}>
-                    {cmd.nome} ({cmd.codigo} ·{' '}
-                    {cmd.municipalityId ? munMap.get(cmd.municipalityId) ?? cmd.municipalityId : cmd.provincia})
-                  </option>
-                ))}
-              </select>
+                onChange={setNewJurisdictionCommandId}
+                units={candidateJurisdictionCommands}
+                allUnits={units}
+                provinces={provinces}
+                municipalities={municipalities}
+                emptyOption={{
+                  value: '',
+                  label: 'Seleccione a Delegação / Comando Municipal...',
+                }}
+                ariaLabel="Âncora Operacional Territorial"
+                formatOptionSubtitle={(cmd) =>
+                  cmd.municipalityId ? munMap.get(cmd.municipalityId) ?? cmd.municipalityId : cmd.provincia
+                }
+              />
             </div>
           )}
 

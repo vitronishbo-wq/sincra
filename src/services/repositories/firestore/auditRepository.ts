@@ -76,14 +76,37 @@ export const firestoreAuditRepository: IAuditRepository = {
       );
     }
 
+    let disposed = false;
+    let fatalEmitted = false;
     let primaryItems: AuditLog[] = [];
     let legacyAnchorItems: AuditLog[] = [];
+    let unsubPrimary = () => {};
+    let unsubLegacy = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubPrimary();
+      unsubLegacy();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const map = new Map<string, AuditLog>();
       for (const l of legacyAnchorItems) map.set(l.id, l);
       for (const l of primaryItems) map.set(l.id, l);
       cb.onData(Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    };
+
+    const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'audit_logs', services.auth);
+      } catch (wrapped) {
+        cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     };
 
     const primaryQuery =
@@ -101,41 +124,26 @@ export const firestoreAuditRepository: IAuditRepository = {
 
     const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('createdAt', 'desc'));
 
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
         primaryItems = snapshot.docs.map(mapAuditDoc);
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'audit_logs', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    const unsubLegacy = onSnapshot(
+    unsubLegacy = onSnapshot(
       legacyQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
         legacyAnchorItems = snapshot.docs.map(mapAuditDoc);
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'audit_logs', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    return () => {
-      unsubPrimary();
-      unsubLegacy();
-    };
+    return cleanup;
   },
 };

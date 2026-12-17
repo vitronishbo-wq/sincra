@@ -3,6 +3,13 @@ import App from './App.tsx';
 import './index.css';
 import { initLiveUpdater } from './services/pwa/liveUpdater';
 
-initLiveUpdater();
+async function bootstrapApp() {
+  if (import.meta.env.DEV) {
+    const { restoreDevSandboxIfEnabled } = await import('./dev/devSandboxRepository');
+    restoreDevSandboxIfEnabled();
+  }
+  initLiveUpdater();
+  createRoot(document.getElementById('root')!).render(<App />);
+}
 
-createRoot(document.getElementById('root')!).render(<App />);
+void bootstrapApp();

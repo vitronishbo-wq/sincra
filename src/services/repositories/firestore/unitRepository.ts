@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   orderBy,
@@ -11,7 +12,13 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
-import { OFFICIAL_PROVINCES_SEED, provinceIdToLegacyName } from '../../../data/angolaGeography';
+import {
+  OFFICIAL_COMMUNES_SEED,
+  OFFICIAL_MUNICIPALITIES_SEED,
+  OFFICIAL_PROVINCES_SEED,
+  normalizeProvinceId,
+  provinceIdToLegacyName,
+} from '../../../data/angolaGeography';
 import type {
   ActorContext,
   Commune,
@@ -28,6 +35,11 @@ import type {
 } from '../../../types';
 import { canManageTerritorialCatalog, canManageUnits } from '../../../utils/permissions';
 import {
+  generateOrganicUnitCode,
+  isValidUnitCode,
+  normalizeUnitCode,
+} from '../../../utils/unitCode';
+import {
   assertValidUnitTopology,
   inferDefaultBranchType,
   isDualAnchoredUnitType,
@@ -42,7 +54,6 @@ import {
   fetchUnitSnapshot,
   generateDocId,
   mapUnitData,
-  timestampToIso,
 } from './mappers';
 
 async function fetchMunicipalityUnits(db: Firestore, municipalityId: string): Promise<Unit[]> {
@@ -50,6 +61,135 @@ async function fetchMunicipalityUnits(db: Firestore, municipalityId: string): Pr
     query(collection(db, 'units'), where('municipalityId', '==', municipalityId))
   );
   return snap.docs.map((d) => mapUnitData(d.id, d.data(), extractSyncMetadata(d)));
+}
+
+async function fetchProvinceUnits(db: Firestore, provinceId: ProvinceId): Promise<Unit[]> {
+  const snap = await getDocs(
+    query(collection(db, 'units'), where('provinceId', '==', provinceId))
+  );
+  return snap.docs.map((d) => mapUnitData(d.id, d.data(), extractSyncMetadata(d)));
+}
+
+async function isUnitCodeClaimed(db: Firestore, unitCode: string): Promise<boolean> {
+  const regRef = doc(db, 'unit_code_registry', unitCode);
+  try {
+    const snap = await getDocFromServer(regRef);
+    return snap.exists();
+  } catch {
+    const cachedSnap = await getDoc(regRef);
+    return cachedSnap.exists();
+  }
+}
+
+async function fetchTransitiveAncestorsForCycleCheck(
+  db: Firestore,
+  parentUnit: Unit | null,
+  knownUnits: readonly Unit[] = []
+): Promise<Unit[]> {
+  if (!parentUnit || !parentUnit.unidadeSuperiorId) {
+    return parentUnit ? [parentUnit, ...knownUnits] : [...knownUnits];
+  }
+  const map = new Map<string, Unit>(knownUnits.map((u) => [u.id, u]));
+  map.set(parentUnit.id, parentUnit);
+  let current: Unit | undefined = parentUnit;
+  for (let hop = 0; hop < 12 && current?.unidadeSuperiorId; hop++) {
+    const nextId = current.unidadeSuperiorId;
+    if (map.has(nextId)) break;
+    const snap = await fetchUnitSnapshot(db, nextId);
+    if (!snap) break;
+    map.set(snap.id, snap);
+    current = snap;
+  }
+  return Array.from(map.values());
+}
+
+async function resolveCatalogRefsForUnitValidation(
+  db: Firestore,
+  provinceId: ProvinceId,
+  municipalityId: string | null,
+  communeId: string | null,
+  preserveLegacyUnchanged?: {
+    province: boolean;
+    municipality: boolean;
+    commune: boolean;
+  }
+): Promise<{
+  provinces?: Province[];
+  municipalities?: Municipality[];
+  communes?: Commune[];
+}> {
+  const [provSnap, munSnap, comSnap] = await Promise.all([
+    getDoc(doc(db, 'provinces', provinceId)),
+    municipalityId ? getDoc(doc(db, 'municipalities', municipalityId)) : Promise.resolve(null),
+    communeId ? getDoc(doc(db, 'communes', communeId)) : Promise.resolve(null),
+  ]);
+
+  let provinces: Province[] | undefined;
+  if (provSnap.exists()) {
+    const d = provSnap.data();
+    provinces = [
+      {
+        id: provSnap.id,
+        code: String(d.code ?? ''),
+        name: String(d.name ?? ''),
+        legacyName: String(d.legacyName ?? d.name ?? ''),
+        capital: String(d.capital ?? ''),
+        region: String(d.region ?? ''),
+        estado: d.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+      },
+    ];
+  } else if (!provSnap.metadata.fromCache && !preserveLegacyUnchanged?.province) {
+    throw new Error(`Província "${provinceId}" não consta do catálogo territorial dinâmico.`);
+  } else {
+    const seedProv = OFFICIAL_PROVINCES_SEED.find((p) => p.id === provinceId);
+    if (seedProv) provinces = [seedProv];
+  }
+
+  let municipalities: Municipality[] | undefined;
+  if (municipalityId && munSnap) {
+    if (munSnap.exists()) {
+      const d = munSnap.data();
+      municipalities = [
+        {
+          id: munSnap.id,
+          provinceId: String(d.provinceId ?? ''),
+          name: String(d.name ?? ''),
+          isProvincialSeat: Boolean(d.isProvincialSeat),
+          diplomaReferencia: String(d.diplomaReferencia ?? ''),
+          estado: d.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+        },
+      ];
+    } else if (!munSnap.metadata.fromCache && !preserveLegacyUnchanged?.municipality) {
+      throw new Error('Município seleccionado não encontrado no catálogo oficial.');
+    } else {
+      const seedMun = OFFICIAL_MUNICIPALITIES_SEED.find((m) => m.id === municipalityId);
+      if (seedMun) municipalities = [seedMun];
+    }
+  }
+
+  let communes: Commune[] | undefined;
+  if (communeId && comSnap) {
+    if (comSnap.exists()) {
+      const d = comSnap.data();
+      communes = [
+        {
+          id: comSnap.id,
+          municipalityId: String(d.municipalityId ?? ''),
+          provinceId: String(d.provinceId ?? ''),
+          name: String(d.name ?? ''),
+          diplomaReferencia: String(d.diplomaReferencia ?? ''),
+          estado: d.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+        },
+      ];
+    } else if (!comSnap.metadata.fromCache && !preserveLegacyUnchanged?.commune) {
+      throw new Error('Comuna seleccionada não encontrada no catálogo oficial.');
+    } else {
+      const seedCom = OFFICIAL_COMMUNES_SEED.find((c) => c.id === communeId);
+      if (seedCom) communes = [seedCom];
+    }
+  }
+
+  return { provinces, municipalities, communes };
 }
 
 function appendSectorEsquadraIndexSync(
@@ -117,11 +257,25 @@ export const firestoreUnitRepository: IUnitRepository = {
     }
 
     if (scope.scopeMode !== 'NATIONAL' && scope.scopeType === 'UNIT' && anchorId) {
+      let disposed = false;
+      let fatalEmitted = false;
       let ownUnit: Unit | null = null;
       let descendantUnits: Unit[] = [];
       let jurisdictionUnits: Unit[] = [];
+      let unsubSelf = () => {};
+      let unsubDesc = () => {};
+      let unsubJur = () => {};
+
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        unsubSelf();
+        unsubDesc();
+        unsubJur();
+      };
 
       const emitMerged = () => {
+        if (disposed) return;
         const merged = new Map<string, Unit>();
         if (ownUnit) merged.set(ownUnit.id, ownUnit);
         for (const d of descendantUnits) merged.set(d.id, d);
@@ -129,7 +283,18 @@ export const firestoreUnitRepository: IUnitRepository = {
         cb.onData(Array.from(merged.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt')));
       };
 
-      const unsubSelf = onSnapshot(
+      const emitFatal = (error: unknown, op: OperationType, path: string) => {
+        if (disposed || fatalEmitted) return;
+        fatalEmitted = true;
+        cleanup();
+        try {
+          handleFirestoreError(error, op, path, services.auth);
+        } catch (wrapped) {
+          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      };
+
+      unsubSelf = onSnapshot(
         doc(services.db, 'units', anchorId),
         { includeMetadataChanges: true },
         (snap) => {
@@ -142,13 +307,7 @@ export const firestoreUnitRepository: IUnitRepository = {
             : null;
           emitMerged();
         },
-        (error) => {
-          try {
-            handleFirestoreError(error, OperationType.GET, `units/${anchorId}`, services.auth);
-          } catch (wrapped) {
-            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-          }
-        }
+        (error) => emitFatal(error, OperationType.GET, `units/${anchorId}`)
       );
 
       const descQuery = query(
@@ -156,7 +315,7 @@ export const firestoreUnitRepository: IUnitRepository = {
         where('ancestorIds', 'array-contains', anchorId),
         orderBy('nome', 'asc')
       );
-      const unsubDesc = onSnapshot(
+      unsubDesc = onSnapshot(
         descQuery,
         { includeMetadataChanges: true },
         (snapshot) => {
@@ -165,13 +324,7 @@ export const firestoreUnitRepository: IUnitRepository = {
           );
           emitMerged();
         },
-        (error) => {
-          try {
-            handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
-          } catch (wrapped) {
-            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-          }
-        }
+        (error) => emitFatal(error, OperationType.LIST, 'units')
       );
 
       // Dupla Ancoragem: Comando Municipal acompanha órgãos executivos/SPCB ancorados ao território
@@ -180,7 +333,7 @@ export const firestoreUnitRepository: IUnitRepository = {
         where('jurisdictionCommandId', '==', anchorId),
         orderBy('nome', 'asc')
       );
-      const unsubJur = onSnapshot(
+      unsubJur = onSnapshot(
         jurQuery,
         { includeMetadataChanges: true },
         (snapshot) => {
@@ -189,20 +342,10 @@ export const firestoreUnitRepository: IUnitRepository = {
           );
           emitMerged();
         },
-        (error) => {
-          try {
-            handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
-          } catch (wrapped) {
-            cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-          }
-        }
+        (error) => emitFatal(error, OperationType.LIST, 'units')
       );
 
-      return () => {
-        unsubSelf();
-        unsubDesc();
-        unsubJur();
-      };
+      return cleanup;
     }
 
     if (scope.scopeMode !== 'NATIONAL' && scope.scopeType === 'PROVINCE' && scope.provinceIds.length > 0) {
@@ -216,10 +359,24 @@ export const firestoreUnitRepository: IUnitRepository = {
         )
       ).slice(0, 10);
 
+      let disposed = false;
+      let fatalEmitted = false;
       let primaryUnits: Unit[] = [];
       let legacyUnits: Unit[] = [];
+      let primaryHealthy = false;
+      let primaryErrored = false;
+      let unsubPrimary = () => {};
+      let unsubLegacy = () => {};
+
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        unsubPrimary();
+        unsubLegacy();
+      };
 
       const emitMerged = () => {
+        if (disposed) return;
         const map = new Map<string, Unit>();
         for (const u of legacyUnits) map.set(u.id, u);
         for (const u of primaryUnits) map.set(u.id, u);
@@ -231,14 +388,20 @@ export const firestoreUnitRepository: IUnitRepository = {
         where('provinceId', 'in', scope.provinceIds.slice(0, 10)),
         orderBy('nome', 'asc')
       );
-      const unsubPrimary = onSnapshot(
+      unsubPrimary = onSnapshot(
         qPrimary,
         { includeMetadataChanges: true },
         (snapshot) => {
+          primaryHealthy = true;
+          primaryErrored = false;
           primaryUnits = snapshot.docs.map((d) => mapUnitData(d.id, d.data(), extractSyncMetadata(d)));
           emitMerged();
         },
         (error) => {
+          primaryErrored = true;
+          if (disposed || fatalEmitted) return;
+          fatalEmitted = true;
+          cleanup();
           try {
             handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
           } catch (wrapped) {
@@ -247,7 +410,6 @@ export const firestoreUnitRepository: IUnitRepository = {
         }
       );
 
-      let unsubLegacy = () => {};
       if (legacyProvNames.length > 0) {
         const qLegacy = query(colRef, where('provincia', 'in', legacyProvNames));
         unsubLegacy = onSnapshot(
@@ -260,6 +422,17 @@ export const firestoreUnitRepository: IUnitRepository = {
             emitMerged();
           },
           (error) => {
+            const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+            const isPerm = msg.includes('permission-denied') || msg.includes('missing or insufficient permissions');
+            // Se a stream primária por provinceId já está saudável, erro de permissão em qLegacy indica
+            // apenas documento antigo com provincia pré-Lei 14/24 e provinceId já migrado para outra província.
+            if (isPerm && primaryHealthy && !primaryErrored) {
+              unsubLegacy();
+              return;
+            }
+            if (disposed || fatalEmitted) return;
+            fatalEmitted = true;
+            cleanup();
             try {
               handleFirestoreError(error, OperationType.LIST, 'units', services.auth);
             } catch (wrapped) {
@@ -269,10 +442,7 @@ export const firestoreUnitRepository: IUnitRepository = {
         );
       }
 
-      return () => {
-        unsubPrimary();
-        unsubLegacy();
-      };
+      return cleanup;
     }
 
     const q = query(colRef, orderBy('nome', 'asc'));
@@ -308,7 +478,10 @@ export const firestoreUnitRepository: IUnitRepository = {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
 
-    let resolvedParent = parentUnit ?? null;
+    let resolvedParent =
+      input.unidadeSuperiorId && parentUnit && parentUnit.id === input.unidadeSuperiorId
+        ? parentUnit
+        : null;
     if (input.unidadeSuperiorId && !resolvedParent) {
       resolvedParent = await fetchUnitSnapshot(services.db, input.unidadeSuperiorId);
       if (!resolvedParent) {
@@ -323,8 +496,11 @@ export const firestoreUnitRepository: IUnitRepository = {
         ? resolvedParent.id
         : null);
 
-    let resolvedJurUnit = jurisdictionCommandUnit ?? null;
-    if (requestedJurId && (!resolvedJurUnit || resolvedJurUnit.id !== requestedJurId)) {
+    let resolvedJurUnit =
+      requestedJurId && jurisdictionCommandUnit && jurisdictionCommandUnit.id === requestedJurId
+        ? jurisdictionCommandUnit
+        : null;
+    if (requestedJurId && !resolvedJurUnit) {
       resolvedJurUnit =
         resolvedParent && resolvedParent.id === requestedJurId
           ? resolvedParent
@@ -348,11 +524,70 @@ export const firestoreUnitRepository: IUnitRepository = {
         ? await fetchMunicipalityUnits(services.db, probeMunicipalityId)
         : undefined;
 
-    const resolved = assertValidUnitTopology(input, {
+    const prelim = assertValidUnitTopology(input, {
       parentUnit: resolvedParent,
       jurisdictionCommandUnit: resolvedJurUnit,
       existingUnits: existingMunUnits,
     });
+
+    const catalogRefs = await resolveCatalogRefsForUnitValidation(
+      services.db,
+      prelim.provinceId,
+      prelim.municipalityId,
+      prelim.communeId
+    );
+
+    const resolved = assertValidUnitTopology(input, {
+      parentUnit: resolvedParent,
+      jurisdictionCommandUnit: resolvedJurUnit,
+      existingUnits: existingMunUnits,
+      provinces: catalogRefs.provinces,
+      municipalities: catalogRefs.municipalities,
+      communes: catalogRefs.communes,
+    });
+
+    const provUnits = await fetchProvinceUnits(services.db, resolved.provinceId);
+    const reservedSet = new Set<string>();
+    for (const u of provUnits) {
+      if (u.unitCode) reservedSet.add(u.unitCode);
+      if (u.codigo) reservedSet.add(normalizeUnitCode(u.codigo));
+    }
+
+    let unitCode = input.unitCode ? normalizeUnitCode(input.unitCode) : '';
+    if (unitCode) {
+      if (!isValidUnitCode(unitCode)) {
+        throw new Error(
+          `Código orgânico inválido ("${unitCode}"). Utilize o padrão PROV-MUN-TIPO-SEQ (ex: HUA-CAA-ESQ01).`
+        );
+      }
+      if (await isUnitCodeClaimed(services.db, unitCode)) {
+        throw new Error(
+          `Código orgânico "${unitCode}" já está atribuído a outra unidade em /unit_code_registry.`
+        );
+      }
+    } else {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = generateOrganicUnitCode({
+          provinceId: resolved.provinceId,
+          municipalityId: resolved.municipalityId,
+          tipoUnidade: resolved.tipoUnidade,
+          nome: input.nome,
+          branchType: resolved.branchType,
+          existingUnits: provUnits,
+          reservedCodes: reservedSet,
+          provinces: catalogRefs.provinces,
+          municipalities: catalogRefs.municipalities,
+        });
+        if (!(await isUnitCodeClaimed(services.db, candidate))) {
+          unitCode = candidate;
+          break;
+        }
+        reservedSet.add(candidate);
+      }
+      if (!unitCode) {
+        throw new Error('Não foi possível reservar um código orgânico único. Tente novamente.');
+      }
+    }
 
     const unitId = generateDocId('unit');
     const batch = writeBatch(services.db);
@@ -360,7 +595,8 @@ export const firestoreUnitRepository: IUnitRepository = {
     const createdUnitPreview: Unit = {
       id: unitId,
       nome: input.nome.trim(),
-      codigo: input.codigo.trim().toUpperCase(),
+      codigo: input.codigo.trim().toUpperCase() || unitCode,
+      unitCode,
       provincia: resolved.provincia,
       provinceId: resolved.provinceId,
       tipoUnidade: resolved.tipoUnidade,
@@ -382,6 +618,7 @@ export const firestoreUnitRepository: IUnitRepository = {
       batch.set(doc(services.db, 'units', unitId), {
         nome: createdUnitPreview.nome,
         codigo: createdUnitPreview.codigo,
+        unitCode,
         provincia: resolved.provincia,
         provinceId: resolved.provinceId,
         tipoUnidade: resolved.tipoUnidade,
@@ -396,6 +633,14 @@ export const firestoreUnitRepository: IUnitRepository = {
         estado: input.estado,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(services.db, 'unit_code_registry', unitCode), {
+        unitCode,
+        unitId,
+        provinceId: resolved.provinceId,
+        createdByUid: actor.uid,
+        createdAt: serverTimestamp(),
       });
 
       if (
@@ -422,7 +667,7 @@ export const firestoreUnitRepository: IUnitRepository = {
         provinceId: resolved.provinceId,
         unidadeAncestorIds: buildUnitAncestorChain(createdUnitPreview),
         actor,
-        resumo: `Nova unidade (${resolved.tipoUnidade} · ${resolved.branchType}): ${createdUnitPreview.nome} (${createdUnitPreview.codigo}) · ${resolved.provincia}`,
+        resumo: `Nova unidade (${resolved.tipoUnidade} · ${resolved.branchType}): [${unitCode}] — ${createdUnitPreview.nome} · ${resolved.provincia}`,
       });
 
       await batch.commit();
@@ -454,7 +699,10 @@ export const firestoreUnitRepository: IUnitRepository = {
     }
     const prevUnit = mapUnitData(prevSnap.id, prevSnap.data());
 
-    let resolvedParent = parentUnit ?? null;
+    let resolvedParent =
+      input.unidadeSuperiorId && parentUnit && parentUnit.id === input.unidadeSuperiorId
+        ? parentUnit
+        : null;
     if (input.unidadeSuperiorId && !resolvedParent) {
       resolvedParent = await fetchUnitSnapshot(services.db, input.unidadeSuperiorId);
       if (!resolvedParent) {
@@ -469,8 +717,11 @@ export const firestoreUnitRepository: IUnitRepository = {
         ? resolvedParent.id
         : null);
 
-    let resolvedJurUnit = jurisdictionCommandUnit ?? null;
-    if (requestedJurId && (!resolvedJurUnit || resolvedJurUnit.id !== requestedJurId)) {
+    let resolvedJurUnit =
+      requestedJurId && jurisdictionCommandUnit && jurisdictionCommandUnit.id === requestedJurId
+        ? jurisdictionCommandUnit
+        : null;
+    if (requestedJurId && !resolvedJurUnit) {
       resolvedJurUnit =
         resolvedParent && resolvedParent.id === requestedJurId
           ? resolvedParent
@@ -496,20 +747,78 @@ export const firestoreUnitRepository: IUnitRepository = {
         ? await fetchMunicipalityUnits(services.db, probeMunicipalityId)
         : undefined;
 
+    const cycleCheckUnits = await fetchTransitiveAncestorsForCycleCheck(
+      services.db,
+      resolvedParent,
+      existingMunUnits ?? []
+    );
+
+    const allowLegacyCompatibility =
+      prevUnit.tipoUnidade === input.tipoUnidade &&
+      prevUnit.unidadeSuperiorId === (input.unidadeSuperiorId || null);
+
+    const prelim = assertValidUnitTopology(input, {
+      unitId: input.id,
+      parentUnit: resolvedParent,
+      jurisdictionCommandUnit: resolvedJurUnit,
+      existingUnits: cycleCheckUnits,
+      allowLegacyCompatibility,
+    });
+
+    const catalogRefs = await resolveCatalogRefsForUnitValidation(
+      services.db,
+      prelim.provinceId,
+      prelim.municipalityId,
+      prelim.communeId,
+      {
+        province: allowLegacyCompatibility && prelim.provinceId === normalizeProvinceId(prevUnit.provinceId || prevUnit.provincia),
+        municipality: allowLegacyCompatibility && prelim.municipalityId === prevUnit.municipalityId,
+        commune: allowLegacyCompatibility && prelim.communeId === prevUnit.communeId,
+      }
+    );
+
     const resolved = assertValidUnitTopology(input, {
       unitId: input.id,
       parentUnit: resolvedParent,
       jurisdictionCommandUnit: resolvedJurUnit,
-      existingUnits: existingMunUnits,
-      allowLegacyCompatibility:
-        prevUnit.tipoUnidade === input.tipoUnidade &&
-        prevUnit.unidadeSuperiorId === (input.unidadeSuperiorId || null),
+      existingUnits: cycleCheckUnits,
+      provinces: catalogRefs.provinces,
+      municipalities: catalogRefs.municipalities,
+      communes: catalogRefs.communes,
+      allowLegacyCompatibility,
     });
+
+    const requestedUnitCode = input.unitCode ? normalizeUnitCode(input.unitCode) : '';
+    let nextUnitCode = prevUnit.unitCode;
+    let needsRegistryClaim = false;
+
+    if (prevUnit.unitCode) {
+      if (requestedUnitCode && requestedUnitCode !== prevUnit.unitCode) {
+        throw new Error(
+          `O código orgânico "${prevUnit.unitCode}" é imutável após activação da unidade.`
+        );
+      }
+      nextUnitCode = prevUnit.unitCode;
+    } else if (requestedUnitCode) {
+      if (!isValidUnitCode(requestedUnitCode)) {
+        throw new Error(
+          `Código orgânico inválido ("${requestedUnitCode}"). Utilize o padrão PROV-MUN-TIPO-SEQ.`
+        );
+      }
+      if (await isUnitCodeClaimed(services.db, requestedUnitCode)) {
+        throw new Error(
+          `Código orgânico "${requestedUnitCode}" já está atribuído a outra unidade.`
+        );
+      }
+      nextUnitCode = requestedUnitCode;
+      needsRegistryClaim = true;
+    }
 
     const updatedPreview: Unit = {
       ...prevUnit,
       nome: input.nome.trim(),
-      codigo: input.codigo.trim().toUpperCase(),
+      codigo: input.codigo.trim().toUpperCase() || nextUnitCode || prevUnit.codigo,
+      unitCode: nextUnitCode,
       provincia: resolved.provincia,
       provinceId: resolved.provinceId,
       tipoUnidade: resolved.tipoUnidade,
@@ -530,6 +839,7 @@ export const firestoreUnitRepository: IUnitRepository = {
       batch.update(doc(services.db, 'units', input.id), {
         nome: updatedPreview.nome,
         codigo: updatedPreview.codigo,
+        ...(nextUnitCode ? { unitCode: nextUnitCode } : {}),
         provincia: resolved.provincia,
         provinceId: resolved.provinceId,
         tipoUnidade: resolved.tipoUnidade,
@@ -544,6 +854,16 @@ export const firestoreUnitRepository: IUnitRepository = {
         estado: input.estado,
         updatedAt: serverTimestamp(),
       });
+
+      if (needsRegistryClaim && nextUnitCode) {
+        batch.set(doc(services.db, 'unit_code_registry', nextUnitCode), {
+          unitCode: nextUnitCode,
+          unitId: input.id,
+          provinceId: resolved.provinceId,
+          createdByUid: actor.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
 
       const touchedMunIds = Array.from(
         new Set(
@@ -737,8 +1057,47 @@ export const firestoreUnitRepository: IUnitRepository = {
       return [...computeChain(parent, visited), parent.id];
     };
 
+    const [regSnap, provSnap, munSnap] = await Promise.all([
+      getDocs(collection(services.db, 'unit_code_registry')),
+      getDocs(collection(services.db, 'provinces')),
+      getDocs(collection(services.db, 'municipalities')),
+    ]);
+
+    const reservedCodes = new Set<string>();
+    regSnap.docs.forEach((d) => {
+      const norm = normalizeUnitCode(d.id);
+      if (norm) reservedCodes.add(norm);
+    });
+    for (const u of units) {
+      if (u.unitCode) reservedCodes.add(normalizeUnitCode(u.unitCode));
+    }
+
+    const provinces: Province[] = provSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        code: String(data.code ?? ''),
+        name: String(data.name ?? ''),
+        legacyName: String(data.legacyName ?? data.name ?? ''),
+        capital: String(data.capital ?? ''),
+        region: String(data.region ?? ''),
+        estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+      };
+    });
+    const municipalities: Municipality[] = munSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        provinceId: String(data.provinceId ?? ''),
+        name: String(data.name ?? ''),
+        isProvincialSeat: Boolean(data.isProvincialSeat),
+        diplomaReferencia: String(data.diplomaReferencia ?? ''),
+        estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+      };
+    });
+
     let migratedCount = 0;
-    const CHUNK = 350;
+    const CHUNK = 150;
     for (let i = 0; i < units.length; i += CHUNK) {
       const slice = units.slice(i, i + CHUNK);
       const batch = writeBatch(services.db);
@@ -748,17 +1107,46 @@ export const firestoreUnitRepository: IUnitRepository = {
         const expectedAncestors = computeChain(u);
         const expectedProv = provinceIdToLegacyName(u.provinceId);
         const expectedBranch = inferDefaultBranchType(u.tipoUnidade, u.branchType);
-        const needsUpdate =
+        const resolvedTipo =
+          u.tipoUnidade ?? (u.unidadeSuperiorId ? 'ESQUADRA' : 'COMANDO_PROVINCIAL');
+        const needsOrganicCode = !u.unitCode;
+        const needsTopologySync =
           JSON.stringify(u.ancestorIds) !== JSON.stringify(expectedAncestors) ||
           u.provincia !== expectedProv ||
           !u.tipoUnidade ||
           u.branchType !== expectedBranch;
 
-        if (needsUpdate) {
+        if (needsOrganicCode || needsTopologySync) {
+          let assignedUnitCode = u.unitCode;
+          if (needsOrganicCode) {
+            assignedUnitCode = generateOrganicUnitCode({
+              provinceId: u.provinceId,
+              municipalityId: u.municipalityId,
+              tipoUnidade: resolvedTipo,
+              nome: u.nome,
+              branchType: expectedBranch,
+              existingUnits: units,
+              reservedCodes,
+              provinces: provinces.length > 0 ? provinces : undefined,
+              municipalities: municipalities.length > 0 ? municipalities : undefined,
+              excludeUnitId: u.id,
+            });
+            reservedCodes.add(assignedUnitCode);
+
+            batch.set(doc(services.db, 'unit_code_registry', assignedUnitCode), {
+              unitCode: assignedUnitCode,
+              unitId: u.id,
+              provinceId: u.provinceId,
+              createdByUid: actor.uid,
+              createdAt: serverTimestamp(),
+            });
+          }
+
           batch.update(doc(services.db, 'units', u.id), {
+            ...(needsOrganicCode && assignedUnitCode ? { unitCode: assignedUnitCode } : {}),
             provincia: expectedProv,
             provinceId: u.provinceId,
-            tipoUnidade: u.tipoUnidade ?? (u.unidadeSuperiorId ? 'ESQUADRA' : 'COMANDO_PROVINCIAL'),
+            tipoUnidade: resolvedTipo,
             branchType: expectedBranch,
             municipalityId: u.municipalityId ?? null,
             communeId: u.communeId ?? null,
@@ -781,7 +1169,7 @@ export const firestoreUnitRepository: IUnitRepository = {
           unidadeId: actor.unidadeId,
           provinceId: 'luanda',
           actor,
-          resumo: `Migração territorial compatível aplicada a ${chunkOps} unidade(s).`,
+          resumo: `Migração orgânica/territorial idempotente aplicada a ${chunkOps} unidade(s).`,
         });
         await batch.commit();
       }

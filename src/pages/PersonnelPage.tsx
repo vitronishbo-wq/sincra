@@ -13,6 +13,7 @@ import {
 import { buildPersonnelCsv, downloadCsvFile } from '../utils/csv';
 import { isAuditorRole } from '../utils/masking';
 import { canWritePersonnel } from '../utils/permissions';
+import { formatUnitOptionLabel } from '../utils/unitCode';
 
 interface PersonnelPageProps {
   actor: ActorContext;
@@ -31,7 +32,10 @@ export function PersonnelPage({
 }: PersonnelPageProps) {
   const repos = getRepositories();
   const canWrite = canWritePersonnel(actor.role) && capabilities.canManagePersonnel;
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+  const unitMap = useMemo(
+    () => new Map(units.map((u) => [u.id, formatUnitOptionLabel(u)])),
+    [units]
+  );
 
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -103,9 +107,13 @@ export function PersonnelPage({
         estado,
       };
       if (editing) {
-        await repos.personnel.update({ ...payload, id: editing.id }, actor, selectedUnit);
+        await repos.personnel.update({ ...payload, id: editing.id }, actor, selectedUnit, {
+          canViewPii: capabilities.canViewPii,
+        });
       } else {
-        await repos.personnel.create(payload, actor, selectedUnit);
+        await repos.personnel.create(payload, actor, selectedUnit, {
+          canViewPii: capabilities.canViewPii,
+        });
       }
       setModalOpen(false);
     } catch (err) {
@@ -313,7 +321,7 @@ export function PersonnelPage({
                 >
                   {units.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.nome}
+                      {formatUnitOptionLabel(u)}
                     </option>
                   ))}
                 </select>

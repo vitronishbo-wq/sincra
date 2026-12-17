@@ -4,6 +4,7 @@ import { SyncBadge } from '../components/SyncBadge';
 import type { ActorContext, AuditLog, SectorCapabilities, Unit } from '../types';
 import { buildAuditCsv, downloadCsvFile } from '../utils/csv';
 import { maskPersonName } from '../utils/masking';
+import { formatUnitOptionLabel } from '../utils/unitCode';
 
 interface AuditPageProps {
   actor: ActorContext;
@@ -13,7 +14,10 @@ interface AuditPageProps {
 }
 
 export function AuditPage({ actor, auditLogs, units, capabilities }: AuditPageProps) {
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+  const unitMap = useMemo(
+    () => new Map(units.map((u) => [u.id, formatUnitOptionLabel(u)])),
+    [units]
+  );
   const [search, setSearch] = useState('');
   const [entityFilter, setEntityFilter] = useState('ALL');
   const canExport = capabilities

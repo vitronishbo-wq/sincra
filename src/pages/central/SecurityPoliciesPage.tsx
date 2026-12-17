@@ -16,6 +16,7 @@ import {
   type SecurityPolicy,
   type Unit,
 } from '../../types';
+import { formatUnitOptionLabel, matchesUnitFilter } from '../../utils/unitCode';
 
 interface SecurityPoliciesPageProps {
   actor: ActorContext;
@@ -48,6 +49,7 @@ export function SecurityPoliciesPage({
   const [targetType, setTargetType] = useState<PolicyScopeType>('PROVINCE');
   const [targetProvinceId, setTargetProvinceId] = useState<ProvinceId>('luanda');
   const [targetUnitId, setTargetUnitId] = useState<string>(units[0]?.id ?? '');
+  const [unitFilter, setUnitFilter] = useState('');
   const [level, setLevel] = useState<SecurityLevel>(2);
   const [lockdown, setLockdown] = useState(false);
   const [lockdownReason, setLockdownReason] = useState('');
@@ -61,6 +63,10 @@ export function SecurityPoliciesPage({
   const [notice, setNotice] = useState<string | null>(null);
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const filteredUnits = useMemo(
+    () => units.filter((u) => matchesUnitFilter(u, unitFilter)),
+    [unitFilter, units]
+  );
 
   const applyPresetLevel = (nextLevel: SecurityLevel) => {
     const meta = SECURITY_LEVEL_META[nextLevel];
@@ -107,7 +113,7 @@ export function SecurityPoliciesPage({
         return;
       }
       resolvedTargetId = unit.id;
-      resolvedTargetName = `${unit.nome} (${unit.codigo})`;
+      resolvedTargetName = formatUnitOptionLabel(unit);
       resolvedProvinceId = unit.provinceId;
     }
 
@@ -222,14 +228,23 @@ export function SecurityPoliciesPage({
             ) : (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
+                {units.length > 5 && (
+                  <input
+                    type="text"
+                    value={unitFilter}
+                    onChange={(e) => setUnitFilter(e.target.value)}
+                    placeholder="Filtrar por código ou nome..."
+                    className="w-full min-h-[34px] rounded-lg border border-slate-200 px-2.5 text-xs mb-1.5"
+                  />
+                )}
                 <select
                   value={targetUnitId}
                   onChange={(e) => setTargetUnitId(e.target.value)}
                   className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
-                  {units.map((u) => (
+                  {filteredUnits.map((u) => (
                     <option key={u.id} value={u.id}>
-                      {u.nome} ({u.provincia})
+                      {formatUnitOptionLabel(u)} · {u.provincia}
                     </option>
                   ))}
                 </select>

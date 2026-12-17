@@ -1,6 +1,11 @@
 import { AlertTriangle, Plus, Search, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
+import {
+  TargetResponsiblePicker,
+  resolveTargetResponsiblePayload,
+} from '../components/TargetResponsiblePicker';
+import { UnitInlinePicker } from '../components/UnitInlinePicker';
 import { getRepositories } from '../services/repositories';
 import {
   MOVEMENT_TYPES,
@@ -8,20 +13,30 @@ import {
   type Asset,
   type Movement,
   type MovementType,
+  type Municipality,
   type Personnel,
   type SectorCapabilities,
   type SecurityPolicy,
   type Unit,
 } from '../types';
 import { buildMovementsCsv, downloadCsvFile } from '../utils/csv';
-import { isAuditorRole, maskPersonName } from '../utils/masking';
+import {
+  REDACTED_NAME,
+  containsExplicitNipPattern,
+  formatOperationalCustodianLabel,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  maskPersonName,
+} from '../utils/masking';
 import { isCriticalMovementBlockedOffline, isUnitWithinScope } from '../utils/permissions';
+import { formatUnitOptionLabel } from '../utils/unitCode';
 
 interface MovementsPageProps {
   actor: ActorContext;
   movements: Movement[];
   assets: Asset[];
   units: Unit[];
+  municipalities?: Municipality[];
   personnel: Personnel[];
   securityPolicies: SecurityPolicy[];
   capabilities: SectorCapabilities;
@@ -34,6 +49,7 @@ export function MovementsPage({
   movements,
   assets,
   units,
+  municipalities,
   personnel,
   securityPolicies,
   capabilities,
@@ -45,7 +61,10 @@ export function MovementsPage({
     !isAuditorRole(actor.role) &&
     !capabilities.isLockdown &&
     Object.values(capabilities.canRegisterMovementTypes).some(Boolean);
-  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u.nome])), [units]);
+  const unitMap = useMemo(
+    () => new Map(units.map((u) => [u.id, formatUnitOptionLabel(u)])),
+    [units]
+  );
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
@@ -55,6 +74,7 @@ export function MovementsPage({
   const [tipo, setTipo] = useState<MovementType>('Atribuição');
   const [unidadeDestinoId, setUnidadeDestinoId] = useState('');
   const [responsavelId, setResponsavelId] = useState('');
+  const [responsavelValue, setResponsavelValue] = useState('');
   const [docReferencia, setDocReferencia] = useState('');
   const [observacoes, setObservacoes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -65,20 +85,45 @@ export function MovementsPage({
     return firstAllowed ?? 'Devolução';
   }, [capabilities.canRegisterMovementTypes, tipo]);
 
+  const piiAllowed = capabilities.canViewPii && !isAuditorRole(actor.role);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return movements.filter((m) => {
       if (typeFilter !== 'ALL' && m.tipo !== typeFilter) return false;
       if (!q) return true;
-      return (
+      const origLabel = (unitMap.get(m.unidadeOrigemId) ?? m.unidadeOrigemId).toLowerCase();
+      const destLabel = (unitMap.get(m.unidadeDestinoId) ?? m.unidadeDestinoId).toLowerCase();
+      const recvOp = m.responsavelRecebedorId
+        ? getPersonnelOperationalCodename(m.responsavelRecebedorId).toLowerCase()
+        : '';
+      const actorOp = m.registadoPorUid
+        ? getPersonnelOperationalCodename(m.registadoPorUid).toLowerCase()
+        : '';
+      const baseMatch =
         m.bemNumeroSerie.toLowerCase().includes(q) ||
         m.docReferencia.toLowerCase().includes(q) ||
-        m.tipo.toLowerCase().includes(q)
-      );
+        m.tipo.toLowerCase().includes(q) ||
+        origLabel.includes(q) ||
+        destLabel.includes(q) ||
+        (recvOp && recvOp.includes(q)) ||
+        (actorOp && actorOp.includes(q));
+      if (baseMatch) return true;
+      if (piiAllowed) {
+        return (
+          m.responsavelRecebedorNome.toLowerCase().includes(q) ||
+          m.registadoPorNome.toLowerCase().includes(q)
+        );
+      }
+      return false;
     });
-  }, [movements, search, typeFilter]);
+  }, [movements, piiAllowed, search, typeFilter, unitMap]);
 
   const activeAssets = useMemo(() => assets.filter((a) => a.estado !== 'Abatido'), [assets]);
+  const activeScopedUnits = useMemo(
+    () => units.filter((u) => u.estado === 'Ativa' && isUnitWithinScope(u, actor)),
+    [actor, units]
+  );
   const blockedOffline =
     (!isOnline && !capabilities.canUseOffline) ||
     isCriticalMovementBlockedOffline(effectiveTipo, isOnline);
@@ -106,6 +151,14 @@ export function MovementsPage({
     }
 
     if (
+      !piiAllowed &&
+      (containsExplicitNipPattern(docReferencia) || containsExplicitNipPattern(observacoes))
+    ) {
+      onError('Dados civis ou NIP não são permitidos em campos operacionais neste sector.');
+      return;
+    }
+
+    if (
       effectiveTipo === 'Abate' &&
       capabilities.requireDualCheckAbate &&
       docReferencia.trim().length < 4
@@ -114,12 +167,36 @@ export function MovementsPage({
       return;
     }
 
-    const chosenPerson = capabilities.canViewPii
-      ? personnel.find((p) => p.id === responsavelId)
-      : undefined;
     const destId = effectiveTipo === 'Transferência' ? unidadeDestinoId : selectedAsset.unidadeId;
     const originUnit = units.find((u) => u.id === selectedAsset.unidadeId) ?? null;
     const destUnit = units.find((u) => u.id === destId) ?? null;
+
+    let respId: string | null = null;
+    let respNome = '';
+    let respCargo = '';
+
+    if (effectiveTipo === 'Transferência') {
+      if (!destUnit) {
+        onError('Selecione uma unidade de destino válida.');
+        return;
+      }
+      respId = null;
+      respNome = formatUnitOptionLabel(destUnit);
+      respCargo = '';
+    } else {
+      const resolvedTarget = resolveTargetResponsiblePayload({
+        targetValue: responsavelValue,
+        selectedPersonId: responsavelId || null,
+        personnel,
+        units,
+        canViewPii: capabilities.canViewPii,
+        movementType: effectiveTipo,
+      });
+      respId = resolvedTarget.responsavelRecebedorId;
+      respNome = resolvedTarget.responsavelRecebedorNome;
+      respCargo = resolvedTarget.responsavelRecebedorCargo;
+    }
+
     setSubmitting(true);
     try {
       await repos.movements.registerMovement(
@@ -127,9 +204,9 @@ export function MovementsPage({
           tipo: effectiveTipo,
           bemId: selectedAsset.id,
           unidadeDestinoId: destId,
-          responsavelRecebedorId: chosenPerson ? chosenPerson.id : null,
-          responsavelRecebedorNome: chosenPerson ? chosenPerson.nomeCompleto : '',
-          responsavelRecebedorCargo: chosenPerson ? chosenPerson.cargo : '',
+          responsavelRecebedorId: respId,
+          responsavelRecebedorNome: respNome,
+          responsavelRecebedorCargo: respCargo,
           docReferencia,
           observacoes,
         },
@@ -142,6 +219,9 @@ export function MovementsPage({
       );
       setModalOpen(false);
       setBemId('');
+      setUnidadeDestinoId('');
+      setResponsavelId('');
+      setResponsavelValue('');
       setDocReferencia('');
       setObservacoes('');
     } catch (err) {
@@ -170,7 +250,11 @@ export function MovementsPage({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Nº Série, Doc. Referência..."
+              placeholder={
+                piiAllowed
+                  ? 'Nº Série, Doc. Referência, Responsável...'
+                  : 'Nº Série, Doc. Referência, OP-...'
+              }
               className="w-full min-h-[42px] rounded-lg border border-slate-300 pl-9 pr-3 text-sm"
             />
           </div>
@@ -242,9 +326,10 @@ export function MovementsPage({
                 </div>
                 <div className="text-xs text-slate-600 break-words">
                   {orig === dest ? orig : `${orig} → ${dest}`}
-                  {m.responsavelRecebedorNome
-                    ? ` · ${maskPersonName(
+                  {m.responsavelRecebedorNome || m.responsavelRecebedorId
+                    ? ` · ${formatOperationalCustodianLabel(
                         m.responsavelRecebedorNome,
+                        m.responsavelRecebedorId,
                         actor.role,
                         capabilities.canViewPii
                       )}`
@@ -302,14 +387,23 @@ export function MovementsPage({
                       {orig === dest ? orig : `${orig} → ${dest}`}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {maskPersonName(
+                      {formatOperationalCustodianLabel(
                         m.responsavelRecebedorNome,
+                        m.responsavelRecebedorId,
                         actor.role,
                         capabilities.canViewPii
                       )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {maskPersonName(m.registadoPorNome, actor.role, capabilities.canViewPii)}
+                      {isAuditorRole(actor.role)
+                        ? REDACTED_NAME
+                        : !capabilities.canViewPii
+                          ? `${REDACTED_NAME} · ${getPersonnelOperationalCodename(m.registadoPorUid)}`
+                          : maskPersonName(
+                              m.registadoPorNome,
+                              actor.role,
+                              capabilities.canViewPii
+                            )}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">
                       {m.docReferencia || '—'}
@@ -375,8 +469,13 @@ export function MovementsPage({
                   <label className="block text-xs font-medium text-slate-700 mb-1">Tipo</label>
                   <select
                     value={effectiveTipo}
-                    onChange={(e) => setTipo(e.target.value as MovementType)}
-                    className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                    onChange={(e) => {
+                      setTipo(e.target.value as MovementType);
+                      setUnidadeDestinoId('');
+                      setResponsavelId('');
+                      setResponsavelValue('');
+                    }}
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
                     {MOVEMENT_TYPES.map((t) => {
                       const blockedByPolicy = !capabilities.canRegisterMovementTypes[t];
@@ -398,43 +497,35 @@ export function MovementsPage({
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Unidade Destino
                     </label>
-                    <select
+                    <UnitInlinePicker
                       required
                       value={unidadeDestinoId}
-                      onChange={(e) => setUnidadeDestinoId(e.target.value)}
-                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-                    >
-                      <option value="">Selecionar Unidade</option>
-                      {units
-                        .filter((u) => u.estado === 'Ativa' && isUnitWithinScope(u, actor))
-                        .map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.nome}
-                          </option>
-                        ))}
-                    </select>
+                      onChange={setUnidadeDestinoId}
+                      units={activeScopedUnits}
+                      allUnits={units}
+                      municipalities={municipalities}
+                      isOnline={isOnline}
+                      emptyOption={{ value: '', label: 'Selecionar Unidade' }}
+                      ariaLabel="Unidade Destino"
+                    />
                   </div>
                 ) : (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Responsável Recebedor
                     </label>
-                    <select
-                      value={responsavelId}
-                      disabled={!capabilities.canViewPii}
-                      onChange={(e) => setResponsavelId(e.target.value)}
-                      className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-                    >
-                      <option value="">Arrecadação / Sem Recebedor</option>
-                      {capabilities.canViewPii &&
-                        personnel
-                          .filter((p) => p.estado === 'Ativo')
-                          .map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.nomeCompleto} ({p.cargo})
-                            </option>
-                          ))}
-                    </select>
+                    <TargetResponsiblePicker
+                      value={responsavelValue}
+                      selectedPersonId={responsavelId || null}
+                      onChange={({ value, personId }) => {
+                        setResponsavelValue(value);
+                        setResponsavelId(personId ?? '');
+                      }}
+                      personnel={personnel}
+                      units={units}
+                      canViewPii={capabilities.canViewPii}
+                      movementType={effectiveTipo}
+                    />
                   </div>
                 )}
               </div>

@@ -45,6 +45,20 @@ import type {
   UpdateIncidentInput,
   UpsertSecurityPolicyInput,
 } from './securityPolicy';
+import type {
+  ActivateAccountWithTokenInput,
+  ActivationCodePreview,
+  ActivationCodeRegistryItem,
+  CentralIdentityLookupResult,
+  CreateActivationCodeInput,
+  CredentialPublicKeyRecord,
+  IssuedActivationCodeResult,
+  RegisterTrustedDeviceInput,
+  RevocationConfig,
+  RevocationListEntry,
+  TrustedDevice,
+  UpsertCentralIdentityInput,
+} from './zeroTrust';
 
 export type Unsubscribe = () => void;
 
@@ -130,21 +144,49 @@ export interface IPiiRepository {
 
 export interface IPersonnelRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Personnel>): Unsubscribe;
-  create(input: CreatePersonnelInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
-  update(input: UpdatePersonnelInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
+  create(
+    input: CreatePersonnelInput,
+    actor: ActorContext,
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
+  ): Promise<string>;
+  update(
+    input: UpdatePersonnelInput,
+    actor: ActorContext,
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
+  ): Promise<void>;
 }
 
 export interface IUserRepository {
   getByUid(uid: string, options?: { fromServer?: boolean }): Promise<AppUser | null>;
   subscribeScoped(scope: RepositoryScope, cb: SnapshotCallbacks<AppUser>): Unsubscribe;
-  provisionUser(input: ProvisionUserInput, actor: ActorContext): Promise<string>;
-  updateUser(input: UpdateUserInput, actor: ActorContext): Promise<void>;
+  provisionUser(
+    input: ProvisionUserInput,
+    actor: ActorContext,
+    options?: { canViewPii?: boolean }
+  ): Promise<string>;
+  updateUser(
+    input: UpdateUserInput,
+    actor: ActorContext,
+    options?: { canViewPii?: boolean }
+  ): Promise<void>;
 }
 
 export interface IInventoryRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<Asset>): Unsubscribe;
-  create(input: CreateAssetInput, actor: ActorContext, unit?: Unit | null): Promise<string>;
-  update(input: UpdateAssetInput, actor: ActorContext, unit?: Unit | null): Promise<void>;
+  create(
+    input: CreateAssetInput,
+    actor: ActorContext,
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
+  ): Promise<string>;
+  update(
+    input: UpdateAssetInput,
+    actor: ActorContext,
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
+  ): Promise<void>;
   revalidateFromServer(assetId: string): Promise<Asset | null>;
 }
 
@@ -163,6 +205,64 @@ export interface IMovementRepository {
 
 export interface IAuditRepository {
   subscribe(scope: RepositoryScope, cb: SnapshotCallbacks<AuditLog>): Unsubscribe;
+}
+
+export interface IZeroTrustRepository {
+  // 1. Provisionamento por Token Único
+  subscribeActivationRegistry(
+    cb: SnapshotCallbacks<ActivationCodeRegistryItem>
+  ): Unsubscribe;
+  issueActivationCode(
+    input: CreateActivationCodeInput,
+    actor: ActorContext
+  ): Promise<IssuedActivationCodeResult>;
+  revokeActivationCode(tokenHash: string, actor: ActorContext): Promise<void>;
+  verifyActivationTokenByRaw(rawToken: string): Promise<ActivationCodePreview>;
+  activateAccountWithToken(
+    input: ActivateAccountWithTokenInput
+  ): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
+
+  // 2. Pseudonimização & Dicionário Central (/central_identity_directory)
+  lookupCentralIdentity(
+    targetUid: string,
+    motivo: string,
+    actor: ActorContext
+  ): Promise<CentralIdentityLookupResult>;
+  upsertCentralIdentity(
+    input: UpsertCentralIdentityInput,
+    actor: ActorContext
+  ): Promise<void>;
+
+  // 3. Credenciais Offline (Chaves Públicas + Lista de Revogação + Limiares 24h/72h)
+  subscribePublicKeys(cb: SnapshotCallbacks<CredentialPublicKeyRecord>): Unsubscribe;
+  publishCredentialPublicKey(
+    record: Omit<CredentialPublicKeyRecord, 'createdAt' | 'updatedAt' | 'syncMeta'>,
+    actor: ActorContext
+  ): Promise<void>;
+  subscribeRevocations(cb: SnapshotCallbacks<RevocationListEntry>): Unsubscribe;
+  revokeCredential(
+    input: { credentialId: string; reason: string; unitId: string },
+    actor: ActorContext
+  ): Promise<void>;
+  getRevocationConfig(): Promise<RevocationConfig>;
+  subscribeRevocationConfig(cb: (config: RevocationConfig) => void): Unsubscribe;
+  updateRevocationConfig(
+    input: { standardMaxAgeHours: number; remoteMaxAgeHours: number },
+    actor: ActorContext
+  ): Promise<void>;
+
+  // 4. Dispositivos Confiáveis (/trusted_devices)
+  subscribeDevicesForUid(uid: string, cb: SnapshotCallbacks<TrustedDevice>): Unsubscribe;
+  subscribeAllDevices(cb: SnapshotCallbacks<TrustedDevice>): Unsubscribe;
+  registerOrHeartbeatDevice(
+    input: RegisterTrustedDeviceInput,
+    actor?: ActorContext
+  ): Promise<TrustedDevice>;
+  revokeDevice(
+    deviceId: string,
+    reason: string,
+    actor: ActorContext
+  ): Promise<void>;
 }
 
 export interface IAuthService {
@@ -197,4 +297,5 @@ export interface SincraRepositories {
   inventory: IInventoryRepository;
   movements: IMovementRepository;
   audit: IAuditRepository;
+  zeroTrust: IZeroTrustRepository;
 }

@@ -281,6 +281,49 @@ export function canManageUsers(role: AnyUserRole): boolean {
   return canManageUnits(role);
 }
 
+export function isLegacyExactAdminActor(
+  actor: Pick<ActorContext, 'rawRole' | 'scopeMode'>
+): boolean {
+  return actor.rawRole === 'Administrador' && actor.scopeMode !== 'SUBTREE';
+}
+
+export function canReadUsersScope(
+  actor: Pick<ActorContext, 'role' | 'rawRole' | 'scopeMode'>
+): boolean {
+  return canManageUsers(actor.role) && !isLegacyExactAdminActor(actor);
+}
+
+export function isProfileActiveForRules(
+  profile: Pick<
+    AppUser,
+    | 'estado'
+    | 'status'
+    | 'rawEstado'
+    | 'rawStatus'
+    | 'revoked'
+    | 'suspended'
+    | 'blocked'
+    | 'disabled'
+    | 'active'
+  >
+): boolean {
+  if (
+    profile.revoked === true ||
+    profile.suspended === true ||
+    profile.blocked === true ||
+    profile.disabled === true ||
+    profile.active === false
+  ) {
+    return false;
+  }
+  const estadoVal = profile.rawEstado !== undefined ? profile.rawEstado : (profile.estado ?? null);
+  const statusVal = profile.rawStatus !== undefined ? profile.rawStatus : (profile.status ?? null);
+  const hasExplicitActive = estadoVal === 'Ativo' || statusVal === 'Ativo';
+  const estadoOk = estadoVal === null || estadoVal === undefined || estadoVal === 'Ativo';
+  const statusOk = statusVal === null || statusVal === undefined || statusVal === 'Ativo';
+  return hasExplicitActive && estadoOk && statusOk;
+}
+
 export function canManageTerritorialCatalog(
   actor: Pick<ActorContext, 'role' | 'scopeMode' | 'scopeType'>
 ): boolean {

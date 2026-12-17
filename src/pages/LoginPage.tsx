@@ -8,6 +8,7 @@ import {
   Lock,
   MailCheck,
   ShieldCheck,
+  Terminal,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -18,7 +19,15 @@ import {
   CONTINGENCY_UPDATED_EVENT,
   inspectTerminalContingencySummary,
 } from '../services/offline/contingencyQueue';
-import { ANGOLA_PROVINCES, type AngolaProvince } from '../types';
+import {
+  ANGOLA_PROVINCES,
+  ROLE_LABELS,
+  SCOPE_MODE_LABELS,
+  type ActivateAccountWithTokenInput,
+  type ActivationCodePreview,
+  type AngolaProvince,
+  type RoleCode,
+} from '../types';
 
 interface LoginPageProps {
   phase: AuthPhase;
@@ -37,9 +46,16 @@ interface LoginPageProps {
   onResendVerification: () => Promise<void>;
   onRecheckVerification: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onVerifyActivationToken?: (rawToken: string) => Promise<ActivationCodePreview>;
+  onActivateWithToken?: (input: ActivateAccountWithTokenInput) => Promise<void>;
+  onDevQuickLogin?: (
+    code: string,
+    panel: 'central' | 'operational',
+    role: RoleCode
+  ) => Promise<boolean>;
 }
 
-type GatewayViewMode = 'login' | 'reset' | 'bootstrap_signup';
+type GatewayViewMode = 'login' | 'reset' | 'bootstrap_signup' | 'token_activate';
 
 function SincraCrest({ className = 'h-9 w-9' }: { className?: string }) {
   return (
@@ -79,12 +95,20 @@ export function LoginPage({
   onResendVerification,
   onRecheckVerification,
   onSignOut,
+  onVerifyActivationToken,
+  onActivateWithToken,
+  onDevQuickLogin,
 }: LoginPageProps) {
   const [viewMode, setViewMode] = useState<GatewayViewMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
+
+  const [rawToken, setRawToken] = useState('');
+  const [tokenPreview, setTokenPreview] = useState<ActivationCodePreview | null>(null);
+  const [tokenValidating, setTokenValidating] = useState(false);
+  const [activateNome, setActivateNome] = useState('');
 
   const [adminNome, setAdminNome] = useState('');
   const [unidadeNome, setUnidadeNome] = useState('');
@@ -94,6 +118,11 @@ export function LoginPage({
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  const [devCode, setDevCode] = useState('');
+  const [devPanel, setDevPanel] = useState<'central' | 'operational'>('central');
+  const [devRole, setDevRole] = useState<RoleCode>('ADMIN_NACIONAL');
+  const [devSubmitting, setDevSubmitting] = useState(false);
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine
@@ -134,6 +163,46 @@ export function LoginPage({
     setPassword('');
     setShowPassword(false);
     setCapsLockOn(false);
+    setRawToken('');
+    setTokenPreview(null);
+    setActivateNome('');
+  };
+
+  const handleValidateActivationToken = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onVerifyActivationToken) return;
+    setLocalError(null);
+    setInfoMessage(null);
+    setTokenValidating(true);
+    try {
+      const preview = await onVerifyActivationToken(rawToken.trim());
+      setTokenPreview(preview);
+    } catch (err) {
+      setTokenPreview(null);
+      setLocalError(err instanceof Error ? err.message : 'Token de activação inválido ou expirado.');
+    } finally {
+      setTokenValidating(false);
+    }
+  };
+
+  const handleActivateWithTokenSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onActivateWithToken || !tokenPreview) return;
+    setLocalError(null);
+    setInfoMessage(null);
+    setSubmitting(true);
+    try {
+      await onActivateWithToken({
+        rawToken: rawToken.trim(),
+        nome: activateNome.trim(),
+        email: email.trim(),
+        password,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Não foi possível concluir a activação.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleLoginSubmit = async (e: FormEvent) => {
@@ -174,6 +243,20 @@ export function LoginPage({
       // Erro propagado via prop `error`
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleDevSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!import.meta.env.DEV || !onDevQuickLogin) return;
+    setLocalError(null);
+    setDevSubmitting(true);
+    try {
+      await onDevQuickLogin(devCode, devPanel, devPanel === 'central' ? 'ADMIN_NACIONAL' : devRole);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Código de acesso DEV inválido.');
+    } finally {
+      setDevSubmitting(false);
     }
   };
 
@@ -386,130 +469,176 @@ export function LoginPage({
                       ? 'Recuperar acesso'
                       : viewMode === 'bootstrap_signup'
                         ? 'Provisionamento Inicial'
-                        : 'Aceder ao Sistema'}
+                        : viewMode === 'token_activate'
+                          ? 'Activar Conta Institucional'
+                          : 'Aceder ao Sistema'}
                   </h2>
                   <p className="mt-1.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
                     {viewMode === 'reset'
                       ? 'Introduza o seu email institucional para receber instruções seguras de reposição.'
                       : viewMode === 'bootstrap_signup'
                         ? 'Registo único do 1.º Administrador Nacional (bloqueado automaticamente após inicialização).'
-                        : 'Utilize as suas credenciais institucionais para aceder à sua unidade operacional.'}
+                        : viewMode === 'token_activate'
+                          ? 'Valide o token único de uso exclusivo emitido pelo Comando Central para criar a sua conta.'
+                          : 'Utilize as suas credenciais institucionais para aceder à sua unidade operacional.'}
                   </p>
                 </div>
 
-                <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="sincra-login-email"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      Email Institucional
-                    </label>
-                    <input
-                      id="sincra-login-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      autoFocus
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="utilizador@instituicao.ao"
-                      className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
-                    />
-                  </div>
-
-                  {viewMode !== 'reset' && (
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <label
-                          htmlFor="sincra-login-password"
-                          className="block text-xs font-semibold text-slate-700"
-                        >
-                          Palavra-passe
-                        </label>
-                        {viewMode === 'login' && (
-                          <button
-                            type="button"
-                            onClick={() => switchViewMode('reset')}
-                            className="text-xs font-medium text-[#1D3B6B] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#13294B]/30 rounded px-1 whitespace-nowrap"
+                {viewMode === 'token_activate' ? (
+                  <div className="space-y-4">
+                    {!tokenPreview ? (
+                      <form onSubmit={(e) => void handleValidateActivationToken(e)} className="space-y-4">
+                        <div>
+                          <label
+                            htmlFor="sincra-activation-token"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
                           >
-                            Esqueceu a palavra-passe?
-                          </button>
-                        )}
-                      </div>
-                      <div className="relative">
-                        <input
-                          id="sincra-login-password"
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          minLength={6}
-                          autoComplete={
-                            viewMode === 'bootstrap_signup' ? 'new-password' : 'current-password'
-                          }
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          onKeyDown={handlePasswordKeyEvent}
-                          onKeyUp={handlePasswordKeyEvent}
-                          placeholder="••••••••"
-                          className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
-                        />
+                            Token de Activação Único
+                          </label>
+                          <input
+                            id="sincra-activation-token"
+                            type="text"
+                            required
+                            autoFocus
+                            value={rawToken}
+                            onChange={(e) => setRawToken(e.target.value)}
+                            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                            className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm font-mono uppercase text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                          />
+                        </div>
                         <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          aria-label={
-                            showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
-                          }
-                          className="absolute right-1 top-1/2 -translate-y-1/2 h-10 w-10 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-[#13233D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#13294B]/30"
+                          type="submit"
+                          disabled={tokenValidating || !rawToken.trim()}
+                          className="w-full min-h-[46px] rounded-lg bg-[#13294B] hover:bg-[#1B3966] text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
                         >
-                          {showPassword ? (
-                            <EyeOff className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-4 w-4" aria-hidden="true" />
-                          )}
+                          <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{tokenValidating ? 'A validar token...' : 'Validar Token Único'}</span>
                         </button>
-                      </div>
-                      {capsLockOn && (
-                        <p className="mt-1.5 text-[11px] font-medium text-amber-800">
-                          Atenção: tecla Caps Lock (Maiúsculas) activada.
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {stageMessage && (
-                    <div
-                      aria-live="polite"
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[#13233D] flex items-center gap-2.5"
-                    >
-                      <span className="h-3.5 w-3.5 rounded-full border-2 border-[#13294B] border-t-transparent animate-spin shrink-0" />
-                      <span>{stageMessage}</span>
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full min-h-[48px] rounded-lg bg-[#13294B] hover:bg-[#1B3966] text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#13294B]"
-                  >
-                    {viewMode === 'reset' ? (
-                      <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      </form>
                     ) : (
-                      <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="whitespace-nowrap">
-                      {submitting
-                        ? viewMode === 'reset'
-                          ? 'A enviar instruções...'
-                          : 'A validar acesso...'
-                        : viewMode === 'reset'
-                          ? 'Enviar Link de Recuperação'
-                          : viewMode === 'bootstrap_signup'
-                            ? 'Criar 1.º Administrador'
-                            : 'Entrar na Plataforma'}
-                    </span>
-                  </button>
+                      <form onSubmit={(e) => void handleActivateWithTokenSubmit(e)} className="space-y-4">
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-emerald-950">Token válido e vinculado</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTokenPreview(null);
+                                setLocalError(null);
+                              }}
+                              className="text-[11px] font-semibold text-[#13294B] hover:underline"
+                            >
+                              Trocar token
+                            </button>
+                          </div>
+                          <div className="text-emerald-900">
+                            <strong>Perfil:</strong> {ROLE_LABELS[tokenPreview.role]} ·{' '}
+                            {SCOPE_MODE_LABELS[tokenPreview.scopeMode]}
+                          </div>
+                          <div className="text-emerald-900">
+                            <strong>Unidade:</strong>{' '}
+                            {tokenPreview.unitCode
+                              ? `[${tokenPreview.unitCode}] (${tokenPreview.unidadeId})`
+                              : tokenPreview.unidadeId}
+                          </div>
+                          <div className="text-[11px] font-mono text-emerald-800">
+                            Expira em: {new Date(tokenPreview.expiraEm).toLocaleString('pt-AO')}
+                          </div>
+                        </div>
 
-                  {viewMode !== 'login' && (
+                        <div>
+                          <label
+                            htmlFor="sincra-activate-nome"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Nome Completo
+                          </label>
+                          <input
+                            id="sincra-activate-nome"
+                            type="text"
+                            required
+                            minLength={2}
+                            autoFocus
+                            value={activateNome}
+                            onChange={(e) => setActivateNome(e.target.value)}
+                            placeholder="Nome institucional completo"
+                            className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#13233D] focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="sincra-activate-email"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Email Institucional
+                          </label>
+                          <input
+                            id="sincra-activate-email"
+                            type="email"
+                            required
+                            autoComplete="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="agente@instituicao.ao"
+                            className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#13233D] focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="sincra-activate-password"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5"
+                          >
+                            Palavra-passe
+                          </label>
+                          <div className="relative">
+                            <input
+                              id="sincra-activate-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              minLength={6}
+                              autoComplete="new-password"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              onKeyDown={handlePasswordKeyEvent}
+                              onKeyUp={handlePasswordKeyEvent}
+                              placeholder="Mínimo 6 caracteres"
+                              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#13233D] focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword((prev) => !prev)}
+                              aria-label={
+                                showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
+                              }
+                              className="absolute right-1 top-1/2 -translate-y-1/2 h-10 w-10 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-[#13233D]"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="h-4 w-4" aria-hidden="true" />
+                              ) : (
+                                <Eye className="h-4 w-4" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                          {capsLockOn && (
+                            <p className="mt-1.5 text-[11px] font-medium text-amber-800">
+                              Atenção: tecla Caps Lock (Maiúsculas) activada.
+                            </p>
+                          )}
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="w-full min-h-[46px] rounded-lg bg-[#13294B] hover:bg-[#1B3966] text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+                        >
+                          <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{submitting ? 'A activar conta...' : 'Concluir Activação'}</span>
+                        </button>
+                      </form>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => switchViewMode('login')}
@@ -518,8 +647,143 @@ export function LoginPage({
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Voltar ao Acesso Regular</span>
                     </button>
-                  )}
-                </form>
+                  </div>
+                ) : (
+                  <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="sincra-login-email"
+                        className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      >
+                        Email Institucional
+                      </label>
+                      <input
+                        id="sincra-login-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        autoFocus
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="utilizador@instituicao.ao"
+                        className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                      />
+                    </div>
+
+                    {viewMode !== 'reset' && (
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="sincra-login-password"
+                            className="block text-xs font-semibold text-slate-700"
+                          >
+                            Palavra-passe
+                          </label>
+                          {viewMode === 'login' && (
+                            <button
+                              type="button"
+                              onClick={() => switchViewMode('reset')}
+                              className="text-xs font-medium text-[#1D3B6B] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#13294B]/30 rounded px-1 whitespace-nowrap"
+                            >
+                              Esqueceu a palavra-passe?
+                            </button>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <input
+                            id="sincra-login-password"
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            autoComplete={
+                              viewMode === 'bootstrap_signup' ? 'new-password' : 'current-password'
+                            }
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            onKeyDown={handlePasswordKeyEvent}
+                            onKeyUp={handlePasswordKeyEvent}
+                            placeholder="••••••••"
+                            className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#13294B]/20 focus:border-[#13294B]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={
+                              showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'
+                            }
+                            className="absolute right-1 top-1/2 -translate-y-1/2 h-10 w-10 inline-flex items-center justify-center rounded-md text-slate-500 hover:text-[#13233D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#13294B]/30"
+                          >
+                            {showPassword ? (
+                              <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <Eye className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                        {capsLockOn && (
+                          <p className="mt-1.5 text-[11px] font-medium text-amber-800">
+                            Atenção: tecla Caps Lock (Maiúsculas) activada.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {stageMessage && (
+                      <div
+                        aria-live="polite"
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-[#13233D] flex items-center gap-2.5"
+                      >
+                        <span className="h-3.5 w-3.5 rounded-full border-2 border-[#13294B] border-t-transparent animate-spin shrink-0" />
+                        <span>{stageMessage}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full min-h-[48px] rounded-lg bg-[#13294B] hover:bg-[#1B3966] text-sm font-semibold text-white flex items-center justify-center gap-2 disabled:opacity-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#13294B]"
+                    >
+                      {viewMode === 'reset' ? (
+                        <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="whitespace-nowrap">
+                        {submitting
+                          ? viewMode === 'reset'
+                            ? 'A enviar instruções...'
+                            : 'A validar acesso...'
+                          : viewMode === 'reset'
+                            ? 'Enviar Link de Recuperação'
+                            : viewMode === 'bootstrap_signup'
+                              ? 'Criar 1.º Administrador'
+                              : 'Entrar na Plataforma'}
+                      </span>
+                    </button>
+
+                    {viewMode === 'login' && onVerifyActivationToken && onActivateWithToken && (
+                      <button
+                        type="button"
+                        onClick={() => switchViewMode('token_activate')}
+                        className="w-full min-h-[42px] rounded-lg border border-slate-200 text-xs font-semibold text-[#13294B] hover:bg-slate-50 flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Activar conta com Token</span>
+                      </button>
+                    )}
+
+                    {viewMode !== 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => switchViewMode('login')}
+                        className="w-full min-h-[42px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Voltar ao Acesso Regular</span>
+                      </button>
+                    )}
+                  </form>
+                )}
               </>
             )}
 
@@ -667,6 +931,79 @@ export function LoginPage({
               </div>
             )}
           </section>
+
+          {import.meta.env.DEV &&
+            onDevQuickLogin &&
+            (phase === 'unconfigured' || phase === 'unauthenticated' || phase === 'blocked') && (
+              <section className="rounded-xl border border-dashed border-amber-300 bg-amber-50/60 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#13233D]">
+                    <Terminal className="h-4 w-4 text-amber-700 shrink-0" aria-hidden="true" />
+                    <span>Acesso Rápido DEV (Sandbox Local)</span>
+                  </div>
+                  <span className="text-[10px] font-mono text-amber-800">
+                    Apenas Desenvolvimento
+                  </span>
+                </div>
+                <form onSubmit={(e) => void handleDevSubmit(e)} className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      required
+                      value={devCode}
+                      onChange={(e) => setDevCode(e.target.value)}
+                      placeholder="Código DEV"
+                      aria-label="Código de acesso DEV"
+                      className="w-full min-h-[40px] rounded-lg border border-amber-300 bg-white px-3 text-sm font-mono text-[#13233D] placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                    />
+                    <select
+                      aria-label="Destino DEV"
+                      value={devPanel}
+                      onChange={(e) =>
+                        setDevPanel(e.target.value as 'central' | 'operational')
+                      }
+                      className="w-full min-h-[40px] rounded-lg border border-amber-300 bg-white px-2.5 text-xs font-medium text-[#13233D]"
+                    >
+                      <option value="central">Painel Central (SuperAdmin)</option>
+                      <option value="operational">Painel Operacional</option>
+                    </select>
+                  </div>
+
+                  {devPanel === 'operational' && (
+                    <select
+                      aria-label="Perfil DEV"
+                      value={devRole}
+                      onChange={(e) => setDevRole(e.target.value as RoleCode)}
+                      className="w-full min-h-[38px] rounded-lg border border-amber-300 bg-white px-2.5 text-xs text-[#13233D]"
+                    >
+                      {(
+                        [
+                          'ADMIN_NACIONAL',
+                          'ADMIN_PROVINCIAL',
+                          'ADMIN_MUNICIPAL',
+                          'OPERADOR',
+                          'AUDITOR_NACIONAL',
+                          'AUDITOR_PROVINCIAL',
+                        ] as RoleCode[]
+                      ).map((r) => (
+                        <option key={r} value={r}>
+                          {ROLE_LABELS[r]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={devSubmitting}
+                    className="w-full min-h-[40px] rounded-lg bg-[#13294B] hover:bg-[#1B3966] text-xs font-semibold text-white transition-colors disabled:opacity-50"
+                  >
+                    {devSubmitting ? 'A iniciar Sandbox DEV...' : 'Entrar no Ambiente DEV'}
+                  </button>
+                </form>
+              </section>
+            )}
 
           {/* Rodapé minimalista — Higiene de Superfície (Setup discreto fora do foco principal) */}
           <footer className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500">

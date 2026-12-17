@@ -218,11 +218,25 @@ export const firestoreIncidentRepository: IIncidentRepository = {
       return () => {};
     }
 
+    let disposed = false;
+    let fatalEmitted = false;
     let bySource: IncidentRouting[] = [];
     let byPrimary: IncidentRouting[] = [];
     let byTech: IncidentRouting[] = [];
+    let unsubSource = () => {};
+    let unsubPrimary = () => {};
+    let unsubTech = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubSource();
+      unsubPrimary();
+      unsubTech();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const merged = new Map<string, IncidentRouting>();
       for (const r of bySource) merged.set(r.id, r);
       for (const r of byPrimary) merged.set(r.id, r);
@@ -231,6 +245,9 @@ export const firestoreIncidentRepository: IIncidentRepository = {
     };
 
     const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
       try {
         handleFirestoreError(error, OperationType.LIST, 'incident_routings', services.auth);
       } catch (wrapped) {
@@ -238,7 +255,7 @@ export const firestoreIncidentRepository: IIncidentRepository = {
       }
     };
 
-    const unsubSource = onSnapshot(
+    unsubSource = onSnapshot(
       query(colRef, where('sourceUnitId', '==', anchorId), orderBy('createdAt', 'desc')),
       { includeMetadataChanges: true },
       (s) => {
@@ -247,7 +264,7 @@ export const firestoreIncidentRepository: IIncidentRepository = {
       },
       onErr
     );
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       query(colRef, where('primaryDiligenceUnitId', '==', anchorId), orderBy('createdAt', 'desc')),
       { includeMetadataChanges: true },
       (s) => {
@@ -256,7 +273,7 @@ export const firestoreIncidentRepository: IIncidentRepository = {
       },
       onErr
     );
-    const unsubTech = onSnapshot(
+    unsubTech = onSnapshot(
       query(
         colRef,
         where('technicalKnowledgeUnitId', '==', anchorId),
@@ -270,11 +287,7 @@ export const firestoreIncidentRepository: IIncidentRepository = {
       onErr
     );
 
-    return () => {
-      unsubSource();
-      unsubPrimary();
-      unsubTech();
-    };
+    return cleanup;
   },
 
   async create(

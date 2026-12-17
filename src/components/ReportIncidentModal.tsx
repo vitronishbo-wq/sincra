@@ -14,6 +14,7 @@ import {
 } from '../types';
 import { isAuditorRole } from '../utils/masking';
 import { isUnitWithinScope } from '../utils/permissions';
+import { formatUnitOptionLabel, matchesUnitFilter } from '../utils/unitCode';
 import { inferDefaultBranchType } from '../utils/unitTopology';
 
 interface ReportIncidentModalProps {
@@ -47,8 +48,15 @@ export function ReportIncidentModal({
   const [categoria, setCategoria] = useState<IncidentCategory>('EXTRAVIO');
   const [severidade, setSeveridade] = useState<IncidentSeverity>('ALTA');
   const [unidadeId, setUnidadeId] = useState(actor.unidadeId);
+  const [unitFilter, setUnitFilter] = useState('');
   const [assetId, setAssetId] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const unitChoices = useMemo(() => {
+    const base = scopedUnits.length > 0 ? scopedUnits : units;
+    if (!unitFilter.trim()) return base;
+    return base.filter((u) => u.id === unidadeId || matchesUnitFilter(u, unitFilter));
+  }, [scopedUnits, unitFilter, unidadeId, units]);
 
   const selectedUnit = useMemo(
     () => scopedUnits.find((u) => u.id === unidadeId) ?? unitMap.get(unidadeId) ?? null,
@@ -193,15 +201,24 @@ export function ReportIncidentModal({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Unidade</label>
+            {actor.scopeMode !== 'EXACT' && (scopedUnits.length > 5 || units.length > 5) && (
+              <input
+                type="search"
+                value={unitFilter}
+                onChange={(e) => setUnitFilter(e.target.value)}
+                placeholder="Filtrar por código orgânico ou nome..."
+                className="w-full min-h-[36px] rounded-lg border border-slate-200 px-2.5 text-xs mb-1.5"
+              />
+            )}
             <select
               value={unidadeId}
               disabled={actor.scopeMode === 'EXACT'}
               onChange={(e) => setUnidadeId(e.target.value)}
               className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
             >
-              {(scopedUnits.length > 0 ? scopedUnits : units).map((u) => (
+              {unitChoices.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.nome} ({u.provincia})
+                  {formatUnitOptionLabel(u)} · {u.provincia}
                 </option>
               ))}
             </select>
@@ -213,12 +230,12 @@ export function ReportIncidentModal({
                 Encaminhamento Orgânico Automático (Dec. Exec. n.º 487/18)
               </div>
               <div>
-                <strong>1.ª Diligência (Territorial):</strong> {routingPreview.primaryUnit.nome}
+                <strong>1.ª Diligência (Territorial):</strong> {formatUnitOptionLabel(routingPreview.primaryUnit)}
               </div>
               <div>
                 <strong>Conhecimento Técnico (Só-leitura · {BRANCH_TYPE_LABELS[routingPreview.branchType]}):</strong>{' '}
                 {routingPreview.technicalUnit
-                  ? routingPreview.technicalUnit.nome
+                  ? formatUnitOptionLabel(routingPreview.technicalUnit)
                   : 'Pendente — Direcção Provincial da especialidade não registada'}
               </div>
             </div>

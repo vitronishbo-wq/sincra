@@ -1,7 +1,8 @@
-import { Building2, ShieldAlert, X } from 'lucide-react';
+import { Building2, ChevronDown, ChevronUp, ShieldAlert, X } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from './SyncBadge';
 import { TerritorySelector } from './TerritorySelector';
+import { UnitInlinePicker } from './UnitInlinePicker';
 import { getRepositories } from '../services/repositories';
 import {
   BRANCH_TYPES,
@@ -23,6 +24,12 @@ import {
 import { isUnitWithinScope } from '../utils/permissions';
 import { isValidAngolaCoordinates } from '../utils/provinceGeometry';
 import {
+  generateOrganicUnitCode,
+  isValidUnitCode,
+  normalizeUnitCode,
+} from '../utils/unitCode';
+import {
+  deriveUnitFormTerritory,
   getActiveEsquadrasInMunicipality,
   getAllowedParentTypesForUnitType,
   hasActiveEsquadraInMunicipality,
@@ -66,32 +73,44 @@ export function UnitFormModal({
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const munMap = useMemo(() => new Map(municipalities.map((m) => [m.id, m.name])), [municipalities]);
 
+  const initialTipo: UnitType =
+    editing?.tipoUnidade ??
+    (restrictToActorScope && actor.role === 'ADMIN_MUNICIPAL' ? 'ESQUADRA' : 'COMANDO_MUNICIPAL');
+
+  const initialParentId = (() => {
+    if (editing) return editing.unidadeSuperiorId ?? '';
+    const candidateId = actor.scopeUnitId ?? actor.unidadeId ?? '';
+    if (!candidateId) return '';
+    const candidate = unitMap.get(candidateId);
+    if (!candidate) return '';
+    return getAllowedParentTypesForUnitType(initialTipo).includes(candidate.tipoUnidade)
+      ? candidateId
+      : '';
+  })();
+
+  const hasLockedUnitCode = Boolean(editing?.unitCode);
+
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
   const [nome, setNome] = useState(editing?.nome ?? '');
   const [codigo, setCodigo] = useState(editing?.codigo ?? '');
-  const [tipoUnidade, setTipoUnidade] = useState<UnitType>(
-    editing?.tipoUnidade ??
-      (restrictToActorScope && actor.role === 'ADMIN_MUNICIPAL' ? 'ESQUADRA' : 'COMANDO_MUNICIPAL')
-  );
+  const [unitCodeInput, setUnitCodeInput] = useState(editing?.unitCode ?? '');
+  const [unitCodeManualEdit, setUnitCodeManualEdit] = useState(hasLockedUnitCode);
+  const [tipoUnidade, setTipoUnidade] = useState<UnitType>(initialTipo);
   const [branchType, setBranchType] = useState<BranchType>(
-    editing
-      ? inferDefaultBranchType(editing.tipoUnidade, editing.branchType)
-      : inferDefaultBranchType(
-          restrictToActorScope && actor.role === 'ADMIN_MUNICIPAL'
-            ? 'ESQUADRA'
-            : 'COMANDO_MUNICIPAL'
-        )
+    editing ? inferDefaultBranchType(editing.tipoUnidade, editing.branchType) : inferDefaultBranchType(initialTipo)
   );
-  const [provinceId, setProvinceId] = useState<ProvinceId>(
+  const [manualProvinceId, setManualProvinceId] = useState<ProvinceId>(
     editing?.provinceId ?? defaultProvinceId
   );
-  const [municipalityId, setMunicipalityId] = useState<string | null>(
+  const [manualMunicipalityId, setManualMunicipalityId] = useState<string | null>(
     editing?.municipalityId ?? null
   );
-  const [communeId, setCommuneId] = useState<string | null>(editing?.communeId ?? null);
-  const [unidadeSuperiorId, setUnidadeSuperiorId] = useState<string>(
-    editing ? editing.unidadeSuperiorId ?? '' : actor.scopeUnitId ?? actor.unidadeId ?? ''
+  const [manualCommuneId, setManualCommuneId] = useState<string | null>(
+    editing?.communeId ?? null
   );
+  const [unidadeSuperiorId, setUnidadeSuperiorId] = useState<string>(initialParentId);
   const [jurisdictionCommandId, setJurisdictionCommandId] = useState<string>(
     editing?.jurisdictionCommandId ?? editing?.delegacaoMunicipalId ?? ''
   );
@@ -173,33 +192,41 @@ export function UnitFormModal({
     });
   }, [actor, dualAnchored, parentUnit, restrictToActorScope, tipoUnidade, units]);
 
-  const effectiveJurId =
-    dualAnchored && parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL'
-      ? parentUnit.id
-      : jurisdictionCommandId;
+  const rawJurisdictionUnit = useMemo(
+    () => (jurisdictionCommandId ? unitMap.get(jurisdictionCommandId) ?? null : null),
+    [jurisdictionCommandId, unitMap]
+  );
+
+  const derivedTerritory = useMemo(
+    () =>
+      deriveUnitFormTerritory({
+        tipoUnidade,
+        parentUnit,
+        jurisdictionCommandUnit: rawJurisdictionUnit,
+        manualProvinceId,
+        manualMunicipalityId,
+        manualCommuneId,
+        municipalities,
+        communes,
+      }),
+    [
+      communes,
+      manualCommuneId,
+      manualMunicipalityId,
+      manualProvinceId,
+      municipalities,
+      parentUnit,
+      rawJurisdictionUnit,
+      tipoUnidade,
+    ]
+  );
 
   const jurisdictionUnit = useMemo(
-    () => (effectiveJurId ? unitMap.get(effectiveJurId) ?? null : null),
-    [effectiveJurId, unitMap]
-  );
-
-  const effectiveProvinceId: ProvinceId =
-    jurisdictionUnit?.provinceId ??
-    (parentUnit && parentUnit.tipoUnidade !== 'COMANDO_NACIONAL' ? parentUnit.provinceId : provinceId);
-
-  const effectiveMunicipalityId: string | null =
-    parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL' || parentUnit?.tipoUnidade === 'ESQUADRA'
-      ? parentUnit.municipalityId
-      : jurisdictionUnit?.municipalityId ?? municipalityId;
-
-  const lockProvince = Boolean(
-    jurisdictionUnit ||
-      (parentUnit && parentUnit.tipoUnidade !== 'COMANDO_NACIONAL')
-  );
-  const lockMunicipality = Boolean(
-    jurisdictionUnit ||
-      parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL' ||
-      parentUnit?.tipoUnidade === 'ESQUADRA'
+    () =>
+      derivedTerritory.effectiveJurisdictionCommandId
+        ? unitMap.get(derivedTerritory.effectiveJurisdictionCommandId) ?? null
+        : null,
+    [derivedTerritory.effectiveJurisdictionCommandId, unitMap]
   );
 
   const allowRootParentOption =
@@ -212,14 +239,14 @@ export function UnitFormModal({
         {
           nome: nome || 'Nova Unidade',
           codigo: codigo || 'COD',
-          provinceId: effectiveProvinceId,
+          provinceId: derivedTerritory.provinceId,
           tipoUnidade,
           branchType,
-          municipalityId: effectiveMunicipalityId,
-          communeId,
+          municipalityId: derivedTerritory.municipalityId,
+          communeId: derivedTerritory.communeId,
           unidadeSuperiorId: unidadeSuperiorId || null,
-          jurisdictionCommandId: effectiveJurId || null,
-          delegacaoMunicipalId: effectiveJurId || null,
+          jurisdictionCommandId: derivedTerritory.effectiveJurisdictionCommandId,
+          delegacaoMunicipalId: derivedTerritory.effectiveJurisdictionCommandId,
           coordenadas: null,
           estado,
         },
@@ -240,12 +267,12 @@ export function UnitFormModal({
     [
       branchType,
       codigo,
-      communeId,
       communes,
+      derivedTerritory.communeId,
+      derivedTerritory.effectiveJurisdictionCommandId,
+      derivedTerritory.municipalityId,
+      derivedTerritory.provinceId,
       editing,
-      effectiveJurId,
-      effectiveMunicipalityId,
-      effectiveProvinceId,
       estado,
       jurisdictionUnit,
       municipalities,
@@ -258,7 +285,78 @@ export function UnitFormModal({
     ]
   );
 
-  const postoMunId = effectiveMunicipalityId ?? '';
+  const gpsError = useMemo(() => {
+    const hasLat = latInput.trim() !== '';
+    const hasLng = lngInput.trim() !== '';
+    if (!hasLat && !hasLng) return null;
+    if (!hasLat || !hasLng) {
+      return 'Indique Latitude e Longitude em conjunto.';
+    }
+    const lat = Number(latInput);
+    const lng = Number(lngInput);
+    if (!isValidAngolaCoordinates(lat, lng)) {
+      return 'Coordenadas GPS fora dos limites de Angola (Lat: -18.5 a -4.0, Lng: 11.2 a 24.6).';
+    }
+    return null;
+  }, [latInput, lngInput]);
+
+  const suggestedUnitCode = useMemo(
+    () =>
+      generateOrganicUnitCode({
+        provinceId: derivedTerritory.provinceId,
+        municipalityId: derivedTerritory.municipalityId,
+        tipoUnidade,
+        nome,
+        branchType,
+        existingUnits: units,
+        provinces,
+        municipalities,
+        excludeUnitId: editing?.id,
+      }),
+    [
+      branchType,
+      derivedTerritory.municipalityId,
+      derivedTerritory.provinceId,
+      editing?.id,
+      municipalities,
+      nome,
+      provinces,
+      tipoUnidade,
+      units,
+    ]
+  );
+
+  const effectiveUnitCode = hasLockedUnitCode
+    ? normalizeUnitCode(editing?.unitCode ?? '')
+    : unitCodeManualEdit
+      ? normalizeUnitCode(unitCodeInput)
+      : suggestedUnitCode;
+
+  const unitCodeError = useMemo(() => {
+    if (hasLockedUnitCode) return null;
+    if (!effectiveUnitCode) return 'Indique ou gere o Código Orgânico da unidade.';
+    if (!isValidUnitCode(effectiveUnitCode)) {
+      return 'Código Orgânico inválido (padrão esperado: PROV-MUN-TIPO01, ex.: HUA-CAA-ESQ01).';
+    }
+    const collision = units.find(
+      (u) =>
+        u.id !== editing?.id &&
+        normalizeUnitCode(u.unitCode ?? '') === effectiveUnitCode
+    );
+    if (collision) {
+      return `Código Orgânico [${effectiveUnitCode}] já atribuído a ${collision.nome}.`;
+    }
+    return null;
+  }, [editing?.id, effectiveUnitCode, hasLockedUnitCode, units]);
+
+  const realBlockingError =
+    topologyCheck.blockingErrors[0] ?? gpsError ?? unitCodeError ?? null;
+  const visibleInlineError = realBlockingError ?? submitError;
+  const hasSecondaryValues = Boolean(
+    latInput.trim() || lngInput.trim() || codigo.trim() || unitCodeManualEdit
+  );
+
+  const postoMunId = derivedTerritory.municipalityId ?? '';
   const activeEsquadrasInPostoMun = useMemo(
     () =>
       tipoUnidade === 'POSTO_POLICIAL' && postoMunId
@@ -269,68 +367,158 @@ export function UnitFormModal({
 
   if (!open) return null;
 
-  const handleTypeChange = (nextType: UnitType) => {
-    setTipoUnidade(nextType);
-    setBranchType((prev) => inferDefaultBranchType(nextType, prev));
-    if (nextType === 'COMANDO_NACIONAL') {
-      setUnidadeSuperiorId('');
-      setJurisdictionCommandId('');
-    } else if (!isDualAnchoredUnitType(nextType)) {
-      setJurisdictionCommandId('');
+  const clearIncompatibleTerritoryInputs = (
+    nextTipo: UnitType,
+    nextParent: Unit | null,
+    nextJur: Unit | null
+  ) => {
+    const nextDerived = deriveUnitFormTerritory({
+      tipoUnidade: nextTipo,
+      parentUnit: nextParent,
+      jurisdictionCommandUnit: nextJur,
+      manualProvinceId,
+      manualMunicipalityId,
+      manualCommuneId,
+      municipalities,
+      communes,
+    });
+
+    const provChanged = nextDerived.provinceId !== derivedTerritory.provinceId;
+    const munChanged = nextDerived.municipalityId !== derivedTerritory.municipalityId;
+
+    if (provChanged) {
+      setManualMunicipalityId(null);
+      setManualCommuneId(null);
+      if (latInput.trim() !== '' || lngInput.trim() !== '') {
+        setLatInput('');
+        setLngInput('');
+        setCoordVerification('PROVISIONAL');
+      }
+    } else if (munChanged) {
+      if (nextDerived.lockMunicipality) {
+        setManualMunicipalityId(null);
+      }
+      setManualCommuneId(null);
+      if (
+        derivedTerritory.municipalityId !== null &&
+        (latInput.trim() !== '' || lngInput.trim() !== '')
+      ) {
+        setLatInput('');
+        setLngInput('');
+        setCoordVerification('PROVISIONAL');
+      }
     }
+  };
+
+  const handleTypeChange = (nextType: UnitType) => {
+    setSubmitError(null);
+    const nextBranch = inferDefaultBranchType(nextType, branchType);
+    setTipoUnidade(nextType);
+    setBranchType(nextBranch);
+
+    const nextAllowedParents = getAllowedParentTypesForUnitType(nextType);
+    let nextParentId = unidadeSuperiorId;
+    if (nextType === 'COMANDO_NACIONAL') {
+      nextParentId = '';
+    } else if (parentUnit && !nextAllowedParents.includes(parentUnit.tipoUnidade)) {
+      nextParentId = '';
+    } else if (
+      parentUnit &&
+      isDualAnchoredUnitType(nextType) &&
+      parentUnit.tipoUnidade === 'DIRECCAO_PROVINCIAL' &&
+      parentUnit.branchType &&
+      parentUnit.branchType !== 'DELEGACAO_MININT' &&
+      parentUnit.branchType !== nextBranch
+    ) {
+      nextParentId = '';
+    }
+    setUnidadeSuperiorId(nextParentId);
+
+    const nextParent = nextParentId ? unitMap.get(nextParentId) ?? null : null;
+    let nextJurId = '';
+    if (isDualAnchoredUnitType(nextType) && nextParent?.tipoUnidade === 'COMANDO_MUNICIPAL') {
+      nextJurId = nextParent.id;
+    } else if (isDualAnchoredUnitType(nextType) || nextType === 'OUTRA_UNIDADE') {
+      if (
+        rawJurisdictionUnit &&
+        (!nextParent ||
+          nextParent.tipoUnidade === 'COMANDO_NACIONAL' ||
+          rawJurisdictionUnit.provinceId === nextParent.provinceId)
+      ) {
+        nextJurId = rawJurisdictionUnit.id;
+      }
+    }
+    setJurisdictionCommandId(nextJurId);
+
+    clearIncompatibleTerritoryInputs(
+      nextType,
+      nextParent,
+      nextJurId ? unitMap.get(nextJurId) ?? null : null
+    );
   };
 
   const handleParentChange = (nextParentId: string) => {
+    setSubmitError(null);
     setUnidadeSuperiorId(nextParentId);
     const nextParent = nextParentId ? unitMap.get(nextParentId) ?? null : null;
-    if (nextParent) {
-      if (nextParent.tipoUnidade !== 'COMANDO_NACIONAL') {
-        setProvinceId(nextParent.provinceId);
-      }
-      if (nextParent.tipoUnidade === 'COMANDO_MUNICIPAL' || nextParent.tipoUnidade === 'ESQUADRA') {
-        if (nextParent.municipalityId !== municipalityId) {
-          setMunicipalityId(nextParent.municipalityId);
-          setCommuneId(null);
-        }
-      }
-      if (dualAnchored && nextParent.tipoUnidade === 'COMANDO_MUNICIPAL') {
-        setJurisdictionCommandId(nextParent.id);
-      }
+
+    let nextJurId = jurisdictionCommandId;
+    if (dualAnchored && nextParent?.tipoUnidade === 'COMANDO_MUNICIPAL') {
+      nextJurId = nextParent.id;
+    } else if (!dualAnchored && tipoUnidade !== 'OUTRA_UNIDADE') {
+      nextJurId = '';
+    } else if (
+      nextParent &&
+      nextParent.tipoUnidade !== 'COMANDO_NACIONAL' &&
+      rawJurisdictionUnit &&
+      (rawJurisdictionUnit.provinceId !== nextParent.provinceId ||
+        (nextParent.municipalityId &&
+          rawJurisdictionUnit.municipalityId !== nextParent.municipalityId))
+    ) {
+      nextJurId = '';
     }
+    if (nextJurId !== jurisdictionCommandId) {
+      setJurisdictionCommandId(nextJurId);
+    }
+
+    clearIncompatibleTerritoryInputs(
+      tipoUnidade,
+      nextParent,
+      nextJurId ? unitMap.get(nextJurId) ?? null : null
+    );
   };
 
   const handleJurisdictionChange = (nextJurId: string) => {
+    setSubmitError(null);
     setJurisdictionCommandId(nextJurId);
-    const jur = nextJurId ? unitMap.get(nextJurId) ?? null : null;
-    if (jur) {
-      setProvinceId(jur.provinceId);
-      if (jur.municipalityId !== municipalityId) {
-        setMunicipalityId(jur.municipalityId);
-        setCommuneId(null);
-      }
-    }
+    const nextJur = nextJurId ? unitMap.get(nextJurId) ?? null : null;
+    clearIncompatibleTerritoryInputs(tipoUnidade, parentUnit, nextJur);
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
+
+    if (gpsError) {
+      setSubmitError(gpsError);
+      return;
+    }
+
     if (!topologyCheck.valid) {
-      onError(topologyCheck.errors[0] ?? 'Configuração orgânica inválida.');
+      setSubmitError(topologyCheck.errors[0] ?? 'Configuração orgânica inválida.');
+      return;
+    }
+
+    if (unitCodeError) {
+      setSubmitError(unitCodeError);
       return;
     }
 
     let coordenadas: Unit['coordenadas'] = null;
-    if (latInput.trim() !== '' || lngInput.trim() !== '') {
-      const lat = Number(latInput);
-      const lng = Number(lngInput);
-      if (!isValidAngolaCoordinates(lat, lng)) {
-        onError(
-          'Coordenadas GPS fora dos limites de Angola (Lat: -18.5 a -4.0, Lng: 11.2 a 24.6).'
-        );
-        return;
-      }
+    if (latInput.trim() !== '' && lngInput.trim() !== '') {
       coordenadas = {
-        latitude: lat,
-        longitude: lng,
+        latitude: Number(latInput),
+        longitude: Number(lngInput),
         verification: coordVerification,
       };
     }
@@ -339,12 +527,13 @@ export function UnitFormModal({
     try {
       const payload = {
         nome,
-        codigo,
+        codigo: codigo.trim() || effectiveUnitCode,
+        unitCode: hasLockedUnitCode ? editing!.unitCode : effectiveUnitCode,
         provinceId: topologyCheck.resolved.provinceId,
         tipoUnidade,
         branchType: topologyCheck.resolved.branchType,
         municipalityId: topologyCheck.resolved.municipalityId,
-        communeId,
+        communeId: topologyCheck.resolved.communeId,
         unidadeSuperiorId: topologyCheck.resolved.unidadeSuperiorId,
         jurisdictionCommandId: topologyCheck.resolved.jurisdictionCommandId,
         delegacaoMunicipalId: topologyCheck.resolved.delegacaoMunicipalId,
@@ -361,11 +550,14 @@ export function UnitFormModal({
       }
       onClose();
     } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Erro ao guardar unidade.');
       onError(err);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const jurLockedToParent = dualAnchored && parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL';
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4">
@@ -382,36 +574,26 @@ export function UnitFormModal({
             type="button"
             onClick={onClose}
             aria-label="Fechar"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-100"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Nome</label>
-              <input
-                type="text"
-                required
-                value={nome}
-                onChange={(e) => setNome(e.target.value)}
-                placeholder="Ex.: Comando Municipal da Caála"
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Código</label>
-              <input
-                type="text"
-                required
-                value={codigo}
-                onChange={(e) => setCodigo(e.target.value)}
-                placeholder="EX: CM-CAA-01"
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm font-mono"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Nome</label>
+            <input
+              type="text"
+              required
+              value={nome}
+              onChange={(e) => {
+                setSubmitError(null);
+                setNome(e.target.value);
+              }}
+              placeholder="Ex.: Comando Municipal da Caála"
+              className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -422,7 +604,7 @@ export function UnitFormModal({
               <select
                 value={tipoUnidade}
                 onChange={(e) => handleTypeChange(e.target.value as UnitType)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
               >
                 {UNIT_TYPES.map((t) => (
                   <option key={t} value={t}>
@@ -432,65 +614,31 @@ export function UnitFormModal({
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Ramo / Especialidade Orgânica
-              </label>
-              <select
-                value={branchType}
-                disabled={branchLocked}
-                onChange={(e) => setBranchType(e.target.value as BranchType)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-              >
-                {BRANCH_TYPES.map((b) => (
-                  <option key={b} value={b}>
-                    {BRANCH_TYPE_LABELS[b]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className={dualAnchored ? '' : 'sm:col-span-2'}>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Unidade Superior (Subordinação Orgânica / Administrativa)
-              </label>
-              <select
-                value={unidadeSuperiorId}
-                disabled={tipoUnidade === 'COMANDO_NACIONAL'}
-                onChange={(e) => handleParentChange(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
-              >
-                {allowRootParentOption ? (
-                  <option value="">Sem superior (Comando de Topo)</option>
-                ) : (
-                  <option value="">Seleccione a unidade superior válida...</option>
-                )}
-                {parentOptions.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.nome} ({u.codigo} · {UNIT_TYPE_LABELS[u.tipoUnidade]})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {dualAnchored && (
+            {branchLocked ? (
+              <div>
+                <div className="block text-xs font-medium text-slate-700 mb-1">
+                  Ramo / Especialidade Orgânica
+                </div>
+                <div className="min-h-[44px] flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-[#13233D]">
+                  {BRANCH_TYPE_LABELS[branchType]}
+                </div>
+              </div>
+            ) : (
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Delegação / Comando Municipal (Âncora Territorial — Dec. 487/18)
+                  Ramo / Especialidade Orgânica
                 </label>
                 <select
-                  value={effectiveJurId}
-                  disabled={parentUnit?.tipoUnidade === 'COMANDO_MUNICIPAL'}
-                  onChange={(e) => handleJurisdictionChange(e.target.value)}
-                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white disabled:bg-slate-50"
+                  value={branchType}
+                  onChange={(e) => {
+                    setSubmitError(null);
+                    setBranchType(e.target.value as BranchType);
+                  }}
+                  className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                 >
-                  <option value="">Seleccione o Comando Municipal de jurisdição...</option>
-                  {jurisdictionOptions.map((cmd) => (
-                    <option key={cmd.id} value={cmd.id}>
-                      {cmd.nome} ({cmd.codigo} ·{' '}
-                      {cmd.municipalityId ? munMap.get(cmd.municipalityId) ?? cmd.municipalityId : cmd.provincia})
+                  {BRANCH_TYPES.map((b) => (
+                    <option key={b} value={b}>
+                      {BRANCH_TYPE_LABELS[b]}
                     </option>
                   ))}
                 </select>
@@ -498,7 +646,62 @@ export function UnitFormModal({
             )}
           </div>
 
-          {tipoUnidade === 'POSTO_POLICIAL' && (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Unidade Superior (Subordinação Orgânica / Administrativa)
+              </label>
+              <UnitInlinePicker
+                value={unidadeSuperiorId}
+                onChange={handleParentChange}
+                units={parentOptions}
+                allUnits={units}
+                provinces={provinces}
+                municipalities={municipalities}
+                disabled={tipoUnidade === 'COMANDO_NACIONAL'}
+                emptyOption={{
+                  value: '',
+                  label: allowRootParentOption
+                    ? 'Sem superior (Comando de Topo)'
+                    : 'Seleccione a unidade superior válida...',
+                }}
+                ariaLabel="Unidade Superior"
+                formatOptionSubtitle={(u) => UNIT_TYPE_LABELS[u.tipoUnidade]}
+              />
+            </div>
+
+            {dualAnchored && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Delegação / Comando Municipal (Âncora Territorial — Dec. 487/18)
+                  {jurLockedToParent && (
+                    <span className="ml-1.5 text-[10px] font-semibold text-[#13294B]">
+                      · Herdado
+                    </span>
+                  )}
+                </label>
+                <UnitInlinePicker
+                  value={derivedTerritory.effectiveJurisdictionCommandId ?? ''}
+                  onChange={handleJurisdictionChange}
+                  units={jurisdictionOptions}
+                  allUnits={units}
+                  provinces={provinces}
+                  municipalities={municipalities}
+                  disabled={jurLockedToParent}
+                  emptyOption={{
+                    value: '',
+                    label: 'Seleccione o Comando Municipal de jurisdição...',
+                  }}
+                  ariaLabel="Delegação / Comando Municipal"
+                  formatOptionSubtitle={(cmd) =>
+                    cmd.municipalityId ? munMap.get(cmd.municipalityId) ?? cmd.municipalityId : cmd.provincia
+                  }
+                />
+              </div>
+            )}
+          </div>
+
+          {tipoUnidade === 'POSTO_POLICIAL' && parentUnit && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
               {topologyCheck.resolved.usedPostoWithoutEsquadraException ? (
                 <span>
@@ -519,106 +722,204 @@ export function UnitFormModal({
           )}
 
           <TerritorySelector
-            provinceId={effectiveProvinceId}
-            municipalityId={effectiveMunicipalityId}
-            communeId={communeId}
+            provinceId={derivedTerritory.provinceId}
+            municipalityId={derivedTerritory.municipalityId}
+            communeId={derivedTerritory.communeId}
             provinces={[...provinces]}
             municipalities={municipalities}
             communes={communes}
             allowedProvinceIds={allowedProvinceIds}
-            lockProvince={lockProvince}
-            lockMunicipality={lockMunicipality}
+            lockProvince={derivedTerritory.lockProvince}
+            lockMunicipality={derivedTerritory.lockMunicipality}
+            compactInheritedBadges={true}
             onChange={(next) => {
-              setProvinceId(next.provinceId);
-              setMunicipalityId(next.municipalityId);
-              setCommuneId(next.communeId);
+              setSubmitError(null);
+              if (!derivedTerritory.lockProvince) {
+                setManualProvinceId(next.provinceId);
+              }
+              if (!derivedTerritory.lockMunicipality) {
+                setManualMunicipalityId(next.municipalityId);
+              }
+              setManualCommuneId(next.communeId);
             }}
           />
 
-          {(lockProvince || lockMunicipality) && (
-            <p className="text-[11px] text-slate-500">
-              {lockMunicipality
-                ? 'Província e Município herdados automaticamente pela vinculação orgânica/ancoragem municipal (apenas Comuna editável).'
-                : 'Província herdada automaticamente pela Unidade Superior.'}
-            </p>
-          )}
-
-          {!topologyCheck.valid && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-0.5">
-                {topologyCheck.errors.map((err, idx) => (
-                  <div key={idx}>{err}</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
+              <select
+                value={estado}
+                onChange={(e) => {
+                  setSubmitError(null);
+                  setEstado(e.target.value as UnitStatus);
+                }}
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+              >
+                {UNIT_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="min-h-[44px] flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs">
+              <span className="text-slate-500">Código Orgânico:</span>
+              <span className="font-mono font-bold text-[#13233D]">
+                [{effectiveUnitCode || '—'}]
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((prev) => !prev)}
+              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-semibold text-[#13233D] flex items-center justify-between gap-2"
+            >
+              <span>{showDetails ? '− Ocultar Detalhes' : '+ Detalhes'}</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-normal text-slate-500">
+                {gpsError || unitCodeError
+                  ? 'Rever campos técnicos'
+                  : hasSecondaryValues
+                    ? 'Código / GPS definidos'
+                    : 'Código manual e GPS WGS84'}
+                {showDetails ? (
+                  <ChevronUp className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+
+            {showDetails && (
+              <div className="mt-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Código Curto / Sigla Interna (Opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={codigo}
+                      onChange={(e) => {
+                        setSubmitError(null);
+                        setCodigo(e.target.value);
+                      }}
+                      placeholder={`Auto: ${effectiveUnitCode || 'CM-CAA-01'}`}
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Código Orgânico Único
+                      </label>
+                      {hasLockedUnitCode ? (
+                        <span className="text-[10px] font-semibold text-slate-600">
+                          Imutável
+                        </span>
+                      ) : unitCodeManualEdit ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUnitCodeManualEdit(false);
+                            setUnitCodeInput('');
+                          }}
+                          className="text-[11px] font-semibold text-[#13294B] hover:underline"
+                        >
+                          Automático ({suggestedUnitCode})
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-medium text-slate-500">Auto</span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      disabled={hasLockedUnitCode}
+                      value={effectiveUnitCode}
+                      onChange={(e) => {
+                        setSubmitError(null);
+                        setUnitCodeManualEdit(true);
+                        setUnitCodeInput(e.target.value.toUpperCase());
+                      }}
+                      placeholder="HUA-CAA-ESQ01"
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono font-semibold text-[#13233D] disabled:bg-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#13233D]">
+                    Georreferenciação GPS (Opcional — WGS84)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Latitude
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={latInput}
+                        onChange={(e) => {
+                          setSubmitError(null);
+                          setLatInput(e.target.value);
+                        }}
+                        placeholder="-8.8383"
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Longitude
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={lngInput}
+                        onChange={(e) => {
+                          setSubmitError(null);
+                          setLngInput(e.target.value);
+                        }}
+                        placeholder="13.2344"
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Estado do Ponto
+                      </label>
+                      <select
+                        value={coordVerification}
+                        onChange={(e) => setCoordVerification(e.target.value as CoordinateVerification)}
+                        className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
+                      >
+                        <option value="PROVISIONAL">Provisório</option>
+                        <option value="VERIFIED">Verificado</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
               </div>
+            )}
+          </div>
+
+          {visibleInlineError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-start gap-2"
+            >
+              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{visibleInlineError}</span>
             </div>
           )}
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
-            <div className="text-xs font-semibold text-[#13233D]">
-              Georreferenciação GPS (Opcional — WGS84)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Latitude
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={latInput}
-                  onChange={(e) => setLatInput(e.target.value)}
-                  placeholder="-8.8383"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Longitude
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={lngInput}
-                  onChange={(e) => setLngInput(e.target.value)}
-                  placeholder="13.2344"
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Estado do Ponto
-                </label>
-                <select
-                  value={coordVerification}
-                  onChange={(e) => setCoordVerification(e.target.value as CoordinateVerification)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-sm"
-                >
-                  <option value="PROVISIONAL">Provisório</option>
-                  <option value="VERIFIED">Verificado</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Estado</label>
-            <select
-              value={estado}
-              onChange={(e) => setEstado(e.target.value as UnitStatus)}
-              className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
-            >
-              {UNIT_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          </div>
 
           <button
             type="submit"
-            disabled={submitting || !topologyCheck.valid}
+            disabled={submitting || Boolean(realBlockingError)}
             className="w-full min-h-[46px] rounded-lg bg-[#13294B] text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50"
           >
             {submitting ? 'A guardar...' : 'Guardar Unidade'}

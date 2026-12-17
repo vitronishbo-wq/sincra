@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowLeft, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react';
 import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { isDevSandboxRepositoriesActive } from '../services/repositories';
 
 interface CentralLoginGateModalProps {
   error: string | null;
@@ -14,7 +15,8 @@ export function CentralLoginGateModal({
   onAuthenticate,
   onCancel,
 }: CentralLoginGateModalProps) {
-  const [email, setEmail] = useState('');
+  const isDevSandbox = import.meta.env.DEV && isDevSandboxRepositoriesActive();
+  const [email, setEmail] = useState(isDevSandbox ? 'admin.nacional@sincra.dev' : '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
@@ -60,6 +62,11 @@ export function CentralLoginGateModal({
               O contexto operacional anterior e o cache local foram encerrados. Introduza
               credenciais válidas de <strong className="text-white">ADMIN_NACIONAL</strong> activo.
             </p>
+            {isDevSandbox && (
+              <p className="text-[11px] text-amber-300 mt-1.5">
+                Sandbox DEV activo: utilize o código DEV como palavra-passe.
+              </p>
+            )}
           </div>
         </div>
 

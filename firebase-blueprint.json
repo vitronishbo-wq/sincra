@@ -52,6 +52,7 @@
       "properties": {
         "nome": { "type": "string", "minLength": 2, "maxLength": 120 },
         "codigo": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "unitCode": { "type": "string", "minLength": 8, "maxLength": 32, "pattern": "^[A-Z0-9]{2,6}-[A-Z0-9]{2,6}-[A-Z0-9]{2,8}-?[0-9]{2,4}$" },
         "provincia": { "type": "string", "minLength": 2, "maxLength": 80 },
         "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
         "tipoUnidade": {
@@ -80,6 +81,19 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["nome", "codigo", "provincia", "provinceId", "tipoUnidade", "estado", "updatedAt"]
+    },
+    "UnitCodeRegistry": {
+      "title": "UnitCodeRegistry",
+      "description": "Atomic uniqueness registry for immutable organic unit codes (PROV-MUN-TIPO-SEQ).",
+      "type": "object",
+      "properties": {
+        "unitCode": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provinceId": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["unitCode", "unitId", "createdAt"]
     },
     "Personnel": {
       "title": "Personnel",
@@ -309,7 +323,11 @@
             "CATALOG_SEED", "PROVINCE_CREATE", "PROVINCE_UPDATE",
             "MUNICIPALITY_CREATE", "MUNICIPALITY_UPDATE",
             "COMMUNE_CREATE", "COMMUNE_UPDATE", "POLICY_UPDATE",
-            "SECTOR_LOCKDOWN", "SECTOR_UNLOCK", "INCIDENT_CREATE", "INCIDENT_UPDATE"
+            "SECTOR_LOCKDOWN", "SECTOR_UNLOCK", "INCIDENT_CREATE", "INCIDENT_UPDATE",
+            "TOKEN_ISSUE", "TOKEN_REVOKE", "TOKEN_CONSUME",
+            "DIRECTORY_ACCESS", "DIRECTORY_UPSERT",
+            "CREDENTIAL_KEY_PUBLISH", "CREDENTIAL_REVOKE", "CREDENTIAL_CONFIG_UPDATE",
+            "DEVICE_REGISTER", "DEVICE_REVOKE"
           ]
         },
         "entidade": {
@@ -317,7 +335,9 @@
           "enum": [
             "units", "personnel", "users", "inventory", "movements",
             "system", "provinces", "municipalities", "communes",
-            "security_policies", "incidents", "incident_routings"
+            "security_policies", "incidents", "incident_routings",
+            "activation_codes", "central_identity_directory",
+            "revocation_list", "credential_keys", "trusted_devices"
           ]
         },
         "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -342,6 +362,95 @@
         "acao", "entidade", "entidadeId", "unidadeId", "provinceId", "unidadeAncestorIds",
         "actorUid", "actorNome", "actorRole", "piiProtected", "resumo", "dataHora", "createdAt"
       ]
+    },
+    "ActivationCode": {
+      "title": "ActivationCode",
+      "description": "Single-use SHA-256 hashed activation token bound to unit and role.",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "unidadeId": { "type": "string" },
+        "role": { "type": "string" },
+        "scopeType": { "type": "string" },
+        "scopeMode": { "type": "string" },
+        "scopeUnitId": { "type": "string" },
+        "provinceIds": { "type": "array" },
+        "expiraEm": { "type": "string", "format": "date-time" },
+        "revoked": { "type": "boolean" },
+        "used": { "type": "boolean" },
+        "usedByUid": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tokenHash", "unidadeId", "role", "scopeType", "scopeMode", "provinceIds", "expiraEm", "revoked", "used", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CentralIdentityEntry": {
+      "title": "CentralIdentityEntry",
+      "description": "Restricted civil/NIP identity dictionary accessible exclusively to ADMIN_NACIONAL with audit trail.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "nomeCivil": { "type": "string" },
+        "numeroNip": { "type": "string" },
+        "unidadeId": { "type": "string" },
+        "role": { "type": "string" },
+        "sessionAlias": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "lastAuditLogId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nomeCivil", "numeroNip", "unidadeId", "role", "sessionAlias", "updatedByUid", "lastAuditLogId", "updatedAt"]
+    },
+    "CredentialKey": {
+      "title": "CredentialKey",
+      "description": "Public ECDSA P-256 JWK key registry for offline carry credential verification.",
+      "type": "object",
+      "properties": {
+        "keyVersion": { "type": "string" },
+        "algorithm": { "type": "string", "enum": ["ECDSA_P256_SHA256"] },
+        "jwk": { "type": "object" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "lastAuditLogId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["keyVersion", "algorithm", "jwk", "active", "createdByUid", "lastAuditLogId", "updatedAt"]
+    },
+    "RevocationEntry": {
+      "title": "RevocationEntry",
+      "description": "Compact public revocation entry cached offline without downloading national weapon/NIP databases.",
+      "type": "object",
+      "properties": {
+        "credentialId": { "type": "string" },
+        "revoked": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "unitId": { "type": "string" },
+        "revokedByUid": { "type": "string" },
+        "lastAuditLogId": { "type": "string" },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["credentialId", "revoked", "reason", "unitId", "revokedByUid", "lastAuditLogId", "revokedAt"]
+    },
+    "TrustedDevice": {
+      "title": "TrustedDevice",
+      "description": "Registered terminal with local Web Crypto keypair and remote revocation state.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "uid": { "type": "string" },
+        "label": { "type": "string" },
+        "publicKeyFingerprint": { "type": "string" },
+        "publicKeyJwk": { "type": "object" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "revokedReason": { "type": "string" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "uid", "label", "publicKeyFingerprint", "publicKeyJwk", "status", "lastSeen", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -360,6 +469,10 @@
     "/units/{unitId}": {
       "schema": { "$ref": "#/entities/Unit" },
       "description": "Institutional units and sub-units."
+    },
+    "/unit_code_registry/{unitCode}": {
+      "schema": { "$ref": "#/entities/UnitCodeRegistry" },
+      "description": "Atomic uniqueness lock preventing duplicate organic unit codes."
     },
     "/personnel/{personId}": {
       "schema": { "$ref": "#/entities/Personnel" },
@@ -392,6 +505,26 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable system audit trail."
+    },
+    "/activation_codes/{tokenHash}": {
+      "schema": { "$ref": "#/entities/ActivationCode" },
+      "description": "Single-use hashed activation codes (list denied)."
+    },
+    "/central_identity_directory/{uid}": {
+      "schema": { "$ref": "#/entities/CentralIdentityEntry" },
+      "description": "Restricted civil/NIP mapping directory (ADMIN_NACIONAL only, list denied)."
+    },
+    "/credential_keys/{keyVersion}": {
+      "schema": { "$ref": "#/entities/CredentialKey" },
+      "description": "Public ECDSA P-256 verification keys for offline carry credentials."
+    },
+    "/revocation_list/{credentialId}": {
+      "schema": { "$ref": "#/entities/RevocationEntry" },
+      "description": "Compact public revocation list synced offline."
+    },
+    "/trusted_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/TrustedDevice" },
+      "description": "Trusted devices registry with remote revocation support."
     }
   }
 }

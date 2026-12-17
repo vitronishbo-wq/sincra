@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocFromServer,
   onSnapshot,
   orderBy,
@@ -22,7 +23,13 @@ import type {
   Unit,
   UpdateAssetInput,
 } from '../../../types';
-import { PROTECTED_PII_PLACEHOLDER } from '../../../utils/masking';
+import {
+  PROTECTED_PII_PLACEHOLDER,
+  containsExplicitNipPattern,
+  getPersonnelOperationalCodename,
+  isAuditorRole,
+  isSafeNonCivilCustodianLabel,
+} from '../../../utils/masking';
 import { canManageUnits } from '../../../utils/permissions';
 import { getFirebaseServices } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
@@ -107,16 +114,39 @@ export const firestoreInventoryRepository: IInventoryRepository = {
       );
     }
 
+    let disposed = false;
+    let fatalEmitted = false;
     let primaryItems: Asset[] = [];
     let legacyAnchorItems: Asset[] = [];
+    let unsubPrimary = () => {};
+    let unsubLegacy = () => {};
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      unsubPrimary();
+      unsubLegacy();
+    };
 
     const emitMerged = () => {
+      if (disposed) return;
       const map = new Map<string, Asset>();
       for (const item of legacyAnchorItems) map.set(item.id, item);
       for (const item of primaryItems) map.set(item.id, item);
       cb.onData(
         Array.from(map.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       );
+    };
+
+    const onErr = (error: unknown) => {
+      if (disposed || fatalEmitted) return;
+      fatalEmitted = true;
+      cleanup();
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
+      } catch (wrapped) {
+        cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     };
 
     const primaryQuery =
@@ -134,23 +164,17 @@ export const firestoreInventoryRepository: IInventoryRepository = {
 
     const legacyQuery = query(colRef, where('unidadeId', '==', anchorId), orderBy('updatedAt', 'desc'));
 
-    const unsubPrimary = onSnapshot(
+    unsubPrimary = onSnapshot(
       primaryQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
         primaryItems = snapshot.docs.map((d) => mapAssetDoc(d.id, d.data(), extractSyncMetadata(d)));
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    const unsubLegacy = onSnapshot(
+    unsubLegacy = onSnapshot(
       legacyQuery,
       { includeMetadataChanges: true },
       (snapshot) => {
@@ -159,25 +183,17 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         );
         emitMerged();
       },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'inventory', services.auth);
-        } catch (wrapped) {
-          cb.onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-        }
-      }
+      onErr
     );
 
-    return () => {
-      unsubPrimary();
-      unsubLegacy();
-    };
+    return cleanup;
   },
 
   async create(
     input: CreateAssetInput,
     actor: ActorContext,
-    unit?: Unit | null
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
   ): Promise<string> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
@@ -189,9 +205,35 @@ export const firestoreInventoryRepository: IInventoryRepository = {
       ? buildUnitAncestorChain(resolvedUnit)
       : [input.unidadeId];
 
-    const rawResp = input.responsavelAtualNome.trim() || 'Arrecadação';
+    const canHandlePii = !isAuditorRole(actor.role) && options?.canViewPii !== false;
+    const isInstitutionalState =
+      input.estado === 'Em Arrecadação' || input.estado === 'Abatido';
+    const effectiveRespId = isInstitutionalState ? null : input.responsavelAtualId || null;
+    if (!canHandlePii && containsExplicitNipPattern(input.observacoes)) {
+      throw new Error('Sigilo PII activo: observações não podem conter NIP ou matrícula civil.');
+    }
+    if (
+      !canHandlePii &&
+      !isInstitutionalState &&
+      !effectiveRespId &&
+      !isSafeNonCivilCustodianLabel(input.responsavelAtualNome)
+    ) {
+      throw new Error(
+        'Sigilo PII activo: utilize apenas referências operacionais (OP-...) ao atribuir bens.'
+      );
+    }
+    const rawResp =
+      input.estado === 'Em Arrecadação'
+        ? 'Arrecadação'
+        : input.estado === 'Abatido'
+          ? 'Abatido'
+          : !canHandlePii
+            ? effectiveRespId
+              ? getPersonnelOperationalCodename(effectiveRespId)
+              : 'Atribuído (OP-Sigilo)'
+            : input.responsavelAtualNome.trim() || 'Arrecadação';
     const hasPersonalName =
-      Boolean(input.responsavelAtualId) ||
+      Boolean(effectiveRespId) ||
       (rawResp !== 'Arrecadação' && rawResp !== 'Abatido');
     const publicResp = hasPersonalName ? PROTECTED_PII_PLACEHOLDER : rawResp;
 
@@ -208,7 +250,7 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         unidadeId: input.unidadeId,
         provinceId,
         unidadeAncestorIds,
-        responsavelAtualId: input.responsavelAtualId || null,
+        responsavelAtualId: effectiveRespId,
         responsavelAtualNome: publicResp,
         piiProtected: true,
         estado: input.estado,
@@ -234,6 +276,7 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         provinceId,
         unidadeAncestorIds,
         actor,
+        canViewPii: canHandlePii,
         resumo: `Novo bem: ${input.numeroSerie.trim().toUpperCase()} (${input.categoria.trim()})`,
       });
 
@@ -247,7 +290,8 @@ export const firestoreInventoryRepository: IInventoryRepository = {
   async update(
     input: UpdateAssetInput,
     actor: ActorContext,
-    unit?: Unit | null
+    unit?: Unit | null,
+    options?: { canViewPii?: boolean }
   ): Promise<void> {
     const services = getFirebaseServices();
     if (!services) throw new Error('Firebase não configurado.');
@@ -259,9 +303,54 @@ export const firestoreInventoryRepository: IInventoryRepository = {
       ? buildUnitAncestorChain(resolvedUnit)
       : [input.unidadeId];
 
-    const rawResp = input.responsavelAtualNome.trim() || 'Arrecadação';
+    const canHandlePii = !isAuditorRole(actor.role) && options?.canViewPii !== false;
+    const isInstitutionalState =
+      input.estado === 'Em Arrecadação' || input.estado === 'Abatido';
+    if (!canHandlePii && containsExplicitNipPattern(input.observacoes)) {
+      throw new Error('Sigilo PII activo: observações não podem conter NIP ou matrícula civil.');
+    }
+
+    let prevAssetData: DocumentData | null = null;
+    try {
+      const prevSnap = await getDoc(doc(services.db, 'inventory', input.id));
+      if (prevSnap.exists()) {
+        prevAssetData = prevSnap.data();
+      }
+    } catch {
+      prevAssetData = null;
+    }
+
+    const prevRespId =
+      typeof prevAssetData?.responsavelAtualId === 'string' && prevAssetData.responsavelAtualId
+        ? prevAssetData.responsavelAtualId
+        : null;
+    const effectiveRespId = isInstitutionalState
+      ? null
+      : input.responsavelAtualId || prevRespId || null;
+
+    if (
+      !canHandlePii &&
+      !isInstitutionalState &&
+      !effectiveRespId &&
+      !isSafeNonCivilCustodianLabel(input.responsavelAtualNome)
+    ) {
+      throw new Error(
+        'Sigilo PII activo: utilize apenas referências operacionais (OP-...) ao editar bens.'
+      );
+    }
+
+    const rawResp =
+      input.estado === 'Em Arrecadação'
+        ? 'Arrecadação'
+        : input.estado === 'Abatido'
+          ? 'Abatido'
+          : !canHandlePii
+            ? effectiveRespId
+              ? getPersonnelOperationalCodename(effectiveRespId)
+              : 'Atribuído (OP-Sigilo)'
+            : input.responsavelAtualNome.trim() || 'Arrecadação';
     const hasPersonalName =
-      Boolean(input.responsavelAtualId) ||
+      Boolean(effectiveRespId) ||
       (rawResp !== 'Arrecadação' && rawResp !== 'Abatido');
     const publicResp = hasPersonalName ? PROTECTED_PII_PLACEHOLDER : rawResp;
 
@@ -272,7 +361,7 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         unidadeId: input.unidadeId,
         provinceId,
         unidadeAncestorIds,
-        responsavelAtualId: input.responsavelAtualId || null,
+        responsavelAtualId: effectiveRespId,
         responsavelAtualNome: publicResp,
         piiProtected: true,
         estado: input.estado,
@@ -293,14 +382,30 @@ export const firestoreInventoryRepository: IInventoryRepository = {
 
       batch.update(doc(services.db, 'inventory', input.id), updatePayload);
 
-      appendPiiRecordToBatch(services.db, batch, {
-        entityType: 'inventory',
-        entityId: input.id,
-        unidadeId: input.unidadeId,
-        provinceId,
-        unidadeAncestorIds,
-        responsavelNome: rawResp,
-      });
+      const custodianUnchanged = Boolean(prevAssetData) && effectiveRespId === prevRespId;
+      const shouldPreservePii =
+        !isInstitutionalState &&
+        Boolean(prevAssetData?.piiProtected) &&
+        custodianUnchanged &&
+        (!canHandlePii || isSafeNonCivilCustodianLabel(input.responsavelAtualNome));
+
+      if (shouldPreservePii) {
+        batch.update(doc(services.db, 'pii_records', `pii_inventory_${input.id}`), {
+          unidadeId: input.unidadeId,
+          provinceId,
+          unidadeAncestorIds,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        appendPiiRecordToBatch(services.db, batch, {
+          entityType: 'inventory',
+          entityId: input.id,
+          unidadeId: input.unidadeId,
+          provinceId,
+          unidadeAncestorIds,
+          responsavelNome: rawResp,
+        });
+      }
 
       appendAuditToBatch(services.db, batch, {
         acao: 'ASSET_UPDATE',
@@ -310,6 +415,7 @@ export const firestoreInventoryRepository: IInventoryRepository = {
         provinceId,
         unidadeAncestorIds,
         actor,
+        canViewPii: canHandlePii,
         resumo: `Edição de bem ${input.numeroSerie.trim().toUpperCase()} (${input.estado})`,
       });
 

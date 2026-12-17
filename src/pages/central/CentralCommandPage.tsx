@@ -24,6 +24,7 @@ import {
   type Unit,
 } from '../../types';
 import { resolveEffectiveSectorPolicy } from '../../utils/permissions';
+import { formatUnitOptionLabel } from '../../utils/unitCode';
 import type { CentralNavRoute } from '../../components/CentralAdminShell';
 
 interface CentralCommandPageProps {
@@ -105,7 +106,9 @@ export function CentralCommandPage({
   const handleQuickToggleLockdown = async () => {
     const targetType = focusedUnit ? 'UNIT' : 'PROVINCE';
     const targetId = focusedUnit ? focusedUnit.id : focusedProvince;
-    const targetName = focusedUnit ? focusedUnit.nome : `Província ${focusedProvName}`;
+    const targetName = focusedUnit
+      ? formatUnitOptionLabel(focusedUnit)
+      : `Província ${focusedProvName}`;
     const nextLock = !sectorEval.isLockdown;
     const meta = SECURITY_LEVEL_META[effectiveLevel];
 
@@ -218,7 +221,7 @@ export function CentralCommandPage({
                 {focusedUnit ? 'Situação da Unidade' : 'Situação Provincial'}
               </div>
               <h2 className="text-base font-bold text-[#13233D] truncate mt-0.5">
-                {focusedUnit ? focusedUnit.nome : focusedProvName}
+                {focusedUnit ? formatUnitOptionLabel(focusedUnit) : focusedProvName}
               </h2>
             </div>
             <span
@@ -332,8 +335,10 @@ export function CentralCommandPage({
                       {inc.titulo}
                     </div>
                     <div className="text-[11px] text-slate-500 truncate">
-                      {unitMap.get(inc.unidadeId)?.nome ?? inc.unidadeId} ·{' '}
-                      {INCIDENT_CATEGORY_LABELS[inc.categoria]}
+                      {unitMap.get(inc.unidadeId)
+                        ? formatUnitOptionLabel(unitMap.get(inc.unidadeId))
+                        : inc.unidadeId}{' '}
+                      · {INCIDENT_CATEGORY_LABELS[inc.categoria]}
                     </div>
                   </div>
                   <span
