@@ -8,6 +8,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  updateDoc,
   where,
   writeBatch,
   type DocumentData,
@@ -34,6 +35,13 @@ import {
   canManageUsers,
   validateUserScopeAssignment,
 } from '../../../utils/permissions';
+import {
+  codenameToAuthEmail,
+  deriveCodenameAuthPassword,
+  normalizeCodenameSlug,
+  validateCodenameFormat,
+} from '../../auth/codenameAuth';
+import { validateShiftPinFormat } from '../../auth/sentinelPin';
 import { getFirebaseServices, withProvisioningAuth } from '../../firebase/client';
 import { OperationType, handleFirestoreError } from '../../firebase/errors';
 import {
@@ -61,6 +69,14 @@ function mapUserDoc(uid: string, data: DocumentData, syncMeta: SyncMetadata): Ap
     uid,
     nome: String(data.nome ?? ''),
     email: String(data.email ?? ''),
+    authMethod:
+      data.authMethod === 'GOOGLE_EMAIL' ||
+      data.authMethod === 'EMAIL_PASSWORD' ||
+      data.authMethod === 'CODENAME_PIN'
+        ? data.authMethod
+        : undefined,
+    codename: typeof data.codename === 'string' ? data.codename : undefined,
+    mustChangePin: data.mustChangePin === true,
     role: data.role,
     unidadeId: String(data.unidadeId ?? ''),
     scopeType: data.scopeType,
@@ -270,13 +286,47 @@ export const firestoreUserRepository: IUserRepository = {
       throw new Error(scopeCheck.reason ?? 'Âmbito territorial inválido.');
     }
 
+    const isCodenamePin = input.authMethod === 'CODENAME_PIN';
+    let canonicalCodename = '';
+    let codenameSlug = '';
+    let authEmail = input.email.trim().toLowerCase();
+    let authPassword = input.password;
+
+    if (isCodenamePin) {
+      if (actor.role !== 'ADMIN_NACIONAL' || actor.scopeMode !== 'NATIONAL') {
+        throw new Error('A criação de contas operacionais por Codinome + PIN é exclusiva do SuperAdmin (ADMIN_NACIONAL).');
+      }
+      if (input.role === 'ADMIN_NACIONAL' || input.role === 'AUDITOR_NACIONAL') {
+        throw new Error('Contas nacionais requerem autenticação Google institucional verificada.');
+      }
+      const codeCheck = validateCodenameFormat(input.codename ?? input.nome);
+      if (!codeCheck.valid) {
+        throw new Error(codeCheck.reason ?? 'Codinome operacional inválido.');
+      }
+      const pinCheck = validateShiftPinFormat(input.provisionalPin6 ?? input.password);
+      if (!pinCheck.valid) {
+        throw new Error(pinCheck.reason ?? 'PIN provisório de 6 dígitos inválido.');
+      }
+      canonicalCodename = codeCheck.canonical;
+      codenameSlug = normalizeCodenameSlug(canonicalCodename);
+      const existingCodenameSnap = await getDoc(doc(services.db, 'codename_registry', codenameSlug));
+      if (existingCodenameSnap.exists()) {
+        throw new Error(`O codinome "${canonicalCodename}" já está atribuído a outro operador.`);
+      }
+      const provisionalPin = input.provisionalPin6 ?? input.password;
+      authEmail = codenameToAuthEmail(canonicalCodename);
+      authPassword = await deriveCodenameAuthPassword(canonicalCodename, provisionalPin);
+    }
+
     const createdUid = await withProvisioningAuth(async (secondaryAuth) => {
       const cred = await createUserWithEmailAndPassword(
         secondaryAuth,
-        input.email.trim().toLowerCase(),
-        input.password
+        authEmail,
+        authPassword
       );
-      await sendEmailVerification(cred.user);
+      if (!isCodenamePin) {
+        await sendEmailVerification(cred.user);
+      }
       const uid = cred.user.uid;
       await signOut(secondaryAuth);
       return uid;
@@ -289,12 +339,18 @@ export const firestoreUserRepository: IUserRepository = {
 
     const isNationalProvisioner =
       actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL';
-    const operationalAlias = getPersonnelOperationalCodename(createdUid);
+    const operationalAlias = isCodenamePin
+      ? canonicalCodename
+      : getPersonnelOperationalCodename(createdUid);
     const civilNome = input.nome.trim();
     const civilNip = (input.numeroNip?.trim() || 'PENDENTE').toUpperCase();
+    const hasCivilIdentity =
+      !isCodenamePin ||
+      (Boolean(civilNome) && civilNome !== canonicalCodename && !isOperationalCodename(civilNome)) ||
+      Boolean(input.numeroNip?.trim());
 
     try {
-      if (isNationalProvisioner) {
+      if (isNationalProvisioner && hasCivilIdentity) {
         const dirAuditId = appendAuditToBatch(services.db, batch, {
           acao: 'DIRECTORY_UPSERT',
           entidade: 'central_identity_directory',
@@ -308,7 +364,7 @@ export const firestoreUserRepository: IUserRepository = {
 
         batch.set(doc(services.db, 'central_identity_directory', createdUid), {
           uid: createdUid,
-          nomeCivil: civilNome,
+          nomeCivil: civilNome || canonicalCodename,
           numeroNip: civilNip,
           unidadeId: input.unidadeId,
           role: input.role,
@@ -331,13 +387,31 @@ export const firestoreUserRepository: IUserRepository = {
         resumo: `Provisionado: ${operationalAlias} (${input.role})`,
       });
 
+      if (isCodenamePin) {
+        batch.set(doc(services.db, 'codename_registry', codenameSlug), {
+          codename: canonicalCodename,
+          codenameSlug,
+          uid: createdUid,
+          unidadeId: input.unidadeId,
+          createdByUid: actor.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+
       batch.set(doc(services.db, 'users', createdUid), {
         uid: createdUid,
         nome: isNationalProvisioner ? operationalAlias : civilNome,
-        email: input.email.trim().toLowerCase(),
+        email: authEmail,
+        ...(isCodenamePin
+          ? {
+              authMethod: 'CODENAME_PIN',
+              codename: canonicalCodename,
+              mustChangePin: input.mustChangePin ?? true,
+            }
+          : {}),
         role: input.role,
         unidadeId: input.unidadeId,
-        ...(isNationalProvisioner ? { centralIdentityRef: createdUid } : {}),
+        ...(isNationalProvisioner && hasCivilIdentity ? { centralIdentityRef: createdUid } : {}),
         scopeType: input.scopeType,
         scopeMode: input.scopeMode,
         scopeUnitId: effectiveScopeUnitId,
@@ -443,6 +517,19 @@ export const firestoreUserRepository: IUserRepository = {
       await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${input.uid}`, services.auth);
+    }
+  },
+
+  async completeCodenamePinSetup(uid: string): Promise<void> {
+    const services = getFirebaseServices();
+    if (!services) throw new Error('Firebase não configurado.');
+    try {
+      await updateDoc(doc(services.db, 'users', uid), {
+        mustChangePin: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`, services.auth);
     }
   },
 };

@@ -58,6 +58,7 @@ interface CentralAdminShellProps {
   openIncidentsCount: number;
   syncError: string | null;
   onDismissError: () => void;
+  onLockTerminal?: () => void;
   onSignOut: () => void;
   children: ReactNode;
 }
@@ -74,6 +75,7 @@ export function CentralAdminShell({
   openIncidentsCount,
   syncError,
   onDismissError,
+  onLockTerminal,
   onSignOut,
   children,
 }: CentralAdminShellProps) {
@@ -165,6 +167,17 @@ export function CentralAdminShell({
               <div className="text-[11px] font-mono text-amber-300 truncate">ADMIN_NACIONAL</div>
             </div>
           </div>
+
+          {onLockTerminal && (
+            <button
+              type="button"
+              onClick={onLockTerminal}
+              className="flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-amber-200 hover:bg-white/10 transition-colors"
+            >
+              <Lock className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>Bloquear Terminal</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -289,6 +302,19 @@ export function CentralAdminShell({
                   </button>
                 );
               })}
+              {onLockTerminal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onLockTerminal();
+                  }}
+                  className="w-full flex items-center gap-3 min-h-[44px] px-3 rounded-lg text-sm font-medium text-amber-200 hover:bg-white/10 border-t border-white/10 pt-2"
+                >
+                  <Lock className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+                  <span>Bloquear Terminal</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

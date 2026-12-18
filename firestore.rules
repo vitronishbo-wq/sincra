@@ -59,8 +59,38 @@ service cloud.firestore {
       return isVerifiedEmail() && u != null && isActiveP(u.data);
     }
 
+    function isValidCodename(val) {
+      return val is string && val.matches('^[A-Z0-9][A-Z0-9._-]{2,31}$');
+    }
+
+    function isCodenamePinProfileP(p) {
+      return p.get('authMethod', '') == 'CODENAME_PIN'
+        && p.role in ['OPERADOR', 'ADMIN_MUNICIPAL', 'ADMIN_PROVINCIAL', 'AUDITOR_PROVINCIAL']
+        && p.get('scopeMode', '') != 'NATIONAL'
+        && p.get('scopeType', '') != 'NATIONAL'
+        && isValidCodename(p.get('codename', ''))
+        && request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && isActiveP(p);
+    }
+
+    function hasCallerAuth(u) {
+      return u != null && (
+        (isVerifiedEmail() && isActiveP(u.data))
+        || isCodenamePinProfileP(u.data)
+      );
+    }
+
+    function isOperationalActiveUser() {
+      return hasCallerAuth(callerRes());
+    }
+
     function userPath(uid) {
       return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function codenameRegistryPath(slug) {
+      return /databases/$(database)/documents/codename_registry/$(slug);
     }
 
     function activationCodePath(tokenHash) {
@@ -285,7 +315,7 @@ service cloud.firestore {
 
     function canReadUnitAuth(uData, uId) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && canReadUnitP(u.data, uData, uId);
+      return hasCallerAuth(u) && canReadUnitP(u.data, uData, uId);
     }
 
     function canReadScopedP(p, d) {
@@ -306,7 +336,7 @@ service cloud.firestore {
 
     function canReadScopedAuth(d) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && canReadScopedP(u.data, d);
+      return hasCallerAuth(u) && canReadScopedP(u.data, d);
     }
 
     function canReadMovementP(p, mData) {
@@ -333,7 +363,7 @@ service cloud.firestore {
 
     function canReadMovementAuth(mData) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && canReadMovementP(u.data, mData);
+      return hasCallerAuth(u) && canReadMovementP(u.data, mData);
     }
 
     function canReadUserDocP(p, target) {
@@ -354,7 +384,7 @@ service cloud.firestore {
 
     function canReadUserAuth(target) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && canReadUserDocP(u.data, target);
+      return hasCallerAuth(u) && canReadUserDocP(u.data, target);
     }
 
     function canReadCatalogAuth() {
@@ -788,13 +818,22 @@ service cloud.firestore {
           'estado', 'status', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'nome', 'email', 'role', 'unidadeId', 'unitCode', 'centralIdentityRef',
+          'uid', 'nome', 'email', 'authMethod', 'codename', 'mustChangePin',
+          'role', 'unidadeId', 'unitCode', 'centralIdentityRef',
           'scopeType', 'scopeMode', 'scopeUnitId', 'provinceIds', 'unidadeAncestorIds',
           'estado', 'status', 'lastAuditLogId', 'activationTokenHash', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 120
         && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && (!('authMethod' in data) || data.authMethod in ['GOOGLE_EMAIL', 'EMAIL_PASSWORD', 'CODENAME_PIN'])
+        && (!('codename' in data) || isValidCodename(data.codename))
+        && (!('mustChangePin' in data) || data.mustChangePin is bool)
+        && (data.get('authMethod', '') != 'CODENAME_PIN' || (
+          isValidCodename(data.get('codename', ''))
+          && !isNationalAssignment(data)
+          && data.role in ['OPERADOR', 'ADMIN_MUNICIPAL', 'ADMIN_PROVINCIAL', 'AUDITOR_PROVINCIAL']
+        ))
         && isValidRoleCode(data.role)
         && isValidId(data.unidadeId)
         && (!('unitCode' in data) || isValidUnitCode(data.unitCode))
@@ -1274,6 +1313,10 @@ service cloud.firestore {
         && tURes != null
         && hasExpectedDocAncestors(target.unidadeAncestorIds, target.unidadeId, tUnit)
         && (
+          target.get('authMethod', '') != 'CODENAME_PIN'
+          || existsAfter(codenameRegistryPath(target.codename.lower()))
+        )
+        && (
           (isNac && (
             !isNationalAssignment(target)
             || ('lastAuditLogId' in target && hasValidPromotionAuditLog(userId, target.lastAuditLogId, 'USER_PROVISION'))
@@ -1382,13 +1425,45 @@ service cloud.firestore {
           || allowUserCreateByActivationToken(userId, incoming())
         );
 
+      function allowSelfCompletePinSetup(userId, target, prev) {
+        return request.auth != null
+          && userId == request.auth.uid
+          && isCodenamePinProfileP(prev)
+          && prev.get('mustChangePin', false) == true
+          && target.get('mustChangePin', false) == false
+          && target.updatedAt == request.time
+          && target.diff(prev).affectedKeys().hasOnly(['mustChangePin', 'updatedAt']);
+      }
+
       allow update: if request.auth != null
-        && userId != request.auth.uid
         && isValidId(userId)
         && isValidUser(incoming())
-        && allowUserUpdateByAdmin(userId, incoming(), existing());
+        && (
+          (userId != request.auth.uid && allowUserUpdateByAdmin(userId, incoming(), existing()))
+          || allowSelfCompletePinSetup(userId, incoming(), existing())
+        );
 
       allow delete: if false;
+    }
+
+    match /codename_registry/{codenameSlug} {
+      allow get, list: if isNationalAdminAuth();
+
+      allow create: if isValidCodename(codenameSlug.upper())
+        && isNationalAdminAuth()
+        && incoming().keys().hasAll(['codename', 'codenameSlug', 'uid', 'unidadeId', 'createdByUid', 'createdAt'])
+        && incoming().keys().hasOnly(['codename', 'codenameSlug', 'uid', 'unidadeId', 'createdByUid', 'createdAt'])
+        && incoming().codenameSlug == codenameSlug
+        && codenameSlug == incoming().codename.lower()
+        && isValidCodename(incoming().codename)
+        && isValidId(incoming().uid)
+        && isValidId(incoming().unidadeId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(userPath(incoming().uid))
+        && getAfter(userPath(incoming().uid)).data.get('codename', '') == incoming().codename;
+
+      allow update, delete: if false;
     }
 
     // =========================================================================
@@ -1671,8 +1746,8 @@ service cloud.firestore {
     }
 
     match /unit_code_registry/{unitCode} {
-      allow get: if isValidUnitCode(unitCode) && isVerifiedActiveUser();
-      allow list: if isVerifiedActiveUser();
+      allow get: if isValidUnitCode(unitCode) && isOperationalActiveUser();
+      allow list: if isOperationalActiveUser();
       allow create: if allowUnitCodeRegCreate(unitCode, incoming());
       allow update, delete: if false;
     }
@@ -1694,8 +1769,7 @@ service cloud.firestore {
       let uRes = get(unitPath(target.unidadeId));
       let uDoc = uRes != null ? uRes.data : {};
       let jurId = resolveUnitJurId(uDoc);
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && (isAdminNacP(p) || target.entityType == 'audit_logs' || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
         && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
@@ -1726,8 +1800,7 @@ service cloud.firestore {
         isStoredPiiCivilCustodian(prev.responsavelNome)
         && isOperationalMask(target.responsavelNome)
         && target.responsavelNome != prev.responsavelNome;
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && prev.entityType != 'audit_logs'
         && target.entityType == prev.entityType
@@ -1742,7 +1815,7 @@ service cloud.firestore {
 
     function canReadNonAuditorScopedAuth(d) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && !isAuditorP(u.data) && canReadScopedP(u.data, d);
+      return hasCallerAuth(u) && !isAuditorP(u.data) && canReadScopedP(u.data, d);
     }
 
     function allowTokenConsumePiiAudit(target) {
@@ -1791,8 +1864,7 @@ service cloud.firestore {
       let uRes = get(unitPath(target.unidadeId));
       let uDoc = uRes != null ? uRes.data : {};
       let jurId = resolveUnitJurId(uDoc);
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && isSectorAllowedFullWriteWithJurP(p, target.unidadeId, jurId, target.provinceId)
         && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uDoc);
@@ -1807,8 +1879,7 @@ service cloud.firestore {
       let uDoc = uRes != null ? uRes.data : {};
       let prevDoc = prevRes != null ? prevRes.data : {};
       let prevProv = prev.get('provinceId', '') != '' ? prev.provinceId : resolveUnitProvinceId(prevDoc);
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && prevRes != null
         && (!('createdAt' in prev) || target.createdAt == prev.createdAt)
@@ -1849,8 +1920,7 @@ service cloud.firestore {
       let uRes = get(unitPath(target.unidadeId));
       let uDoc = uRes != null ? uRes.data : {};
       let jurId = resolveUnitJurId(uDoc);
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && target.estado != 'Abatido'
         && isSectorAllowedFullWriteWithJurP(p, target.unidadeId, jurId, target.provinceId)
@@ -1917,8 +1987,7 @@ service cloud.firestore {
 
     function allowInventoryUpdate(target, prev) {
       let u = callerRes();
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && allowInventoryUpdateWithUnits(target, prev, u.data, get(unitPath(target.unidadeId)), get(unitPath(prev.unidadeId)), target.unidadeId != prev.unidadeId);
     }
 
@@ -2032,11 +2101,9 @@ service cloud.firestore {
       let u = callerRes();
       let origURes = get(unitPath(target.unidadeOrigemId));
       let destURes = get(unitPath(target.unidadeDestinoId));
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && origURes != null
         && destURes != null
-        && isActiveP(u.data)
         && target.registadoPorUid == request.auth.uid
         && allowMovementChecked(target, u.data, origURes.data, destURes.data, getAfter(/databases/$(database)/documents/inventory/$(target.bemId)));
     }
@@ -2056,8 +2123,8 @@ service cloud.firestore {
     // COLLECTION: /security_policies/{policyId} (CENTRAL ADMIN ONLY WRITE)
     // =========================================================================
     match /security_policies/{policyId} {
-      allow get: if isValidId(policyId) && canReadCatalogAuth();
-      allow list: if canReadCatalogAuth();
+      allow get: if isValidId(policyId) && isOperationalActiveUser();
+      allow list: if isOperationalActiveUser();
 
       allow create: if isValidId(policyId)
         && isNationalAdminAuth()
@@ -2087,8 +2154,7 @@ service cloud.firestore {
       let u = callerRes();
       let p = u != null ? u.data : {};
       let uRes = get(unitPath(target.unidadeId));
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && allowUnitScopedDocWriteP(p, target.unidadeId, target.provinceId, target.unidadeAncestorIds, uRes.data)
         && (
@@ -2141,7 +2207,7 @@ service cloud.firestore {
 
     function canReadRoutingAuth(r) {
       let u = callerRes();
-      return isVerifiedEmail() && u != null && canReadRoutingP(u.data, r);
+      return hasCallerAuth(u) && canReadRoutingP(u.data, r);
     }
 
     function isValidTechKnowledgeDir(techUnitId, provinceId) {
@@ -2157,10 +2223,8 @@ service cloud.firestore {
       let srcRes = get(unitPath(target.sourceUnitId));
       let srcDoc = srcRes != null ? srcRes.data : {};
       let incRes = getAfter(incidentPath(routingId));
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && srcRes != null
-        && isActiveP(p)
         && !isAuditorP(p)
         && target.provinceId == resolveUnitProvinceId(srcDoc)
         && canWriteUnitScopeFastP(p, target.sourceUnitId, srcDoc, target.provinceId)
@@ -2203,15 +2267,14 @@ service cloud.firestore {
       let uDoc = uRes != null ? uRes.data : {};
       let isNac = isAdminNacP(p);
       let jurId = resolveUnitJurId(uDoc);
-      return isVerifiedEmail()
-        && u != null
+      return hasCallerAuth(u)
         && uRes != null
         && (
           (isNac && target.entidade in [
             'security_policies', 'provinces', 'municipalities', 'communes', 'units',
             'activation_codes', 'central_identity_directory', 'revocation_list',
             'credential_keys', 'trusted_devices'
-          ] && isActiveP(p))
+          ])
           || (
             (isNac || target.acao in ['INCIDENT_CREATE', 'DEVICE_REGISTER', 'DEVICE_REVOKE'] || !isSectorLockedWithJur(target.unidadeId, jurId, target.provinceId))
             && allowUnitScopedDocWriteP(
@@ -2451,7 +2514,7 @@ service cloud.firestore {
     }
 
     match /credential_keys/{keyVersion} {
-      allow get, list: if isVerifiedActiveUser();
+      allow get, list: if isOperationalActiveUser();
 
       allow create: if isValidId(keyVersion)
         && isNationalAdminAuth()
@@ -2489,7 +2552,7 @@ service cloud.firestore {
     }
 
     match /revocation_list/{credentialId} {
-      allow get, list: if isVerifiedActiveUser();
+      allow get, list: if isOperationalActiveUser();
 
       allow create, update: if isValidId(credentialId)
         && isNationalAdminAuth()
@@ -2519,7 +2582,7 @@ service cloud.firestore {
 
     match /credential_config/{docId} {
       allow list: if false;
-      allow get: if docId == 'global' && isVerifiedActiveUser();
+      allow get: if docId == 'global' && isOperationalActiveUser();
 
       allow create, update: if docId == 'global'
         && isNationalAdminAuth()
@@ -2558,13 +2621,13 @@ service cloud.firestore {
     match /trusted_devices/{deviceId} {
       allow get: if isValidId(deviceId) && (
         isNationalAdminAuth()
-        || (isVerifiedActiveUser() && existing().uid == request.auth.uid)
+        || (isOperationalActiveUser() && existing().uid == request.auth.uid)
       );
       allow list: if isNationalAdminAuth()
-        || (isVerifiedActiveUser() && existing().uid == request.auth.uid);
+        || (isOperationalActiveUser() && existing().uid == request.auth.uid);
 
       allow create: if isValidId(deviceId)
-        && isVerifiedActiveUser()
+        && isOperationalActiveUser()
         && isValidTrustedDevice(incoming(), deviceId)
         && incoming().uid == request.auth.uid
         && incoming().status == 'ACTIVE'
@@ -2581,14 +2644,14 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            isVerifiedActiveUser()
+            isOperationalActiveUser()
             && existing().uid == request.auth.uid
             && existing().status == 'ACTIVE'
             && incoming().status == 'ACTIVE'
             && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'lastSeen', 'updatedAt'])
           )
           || (
-            (isNationalAdminAuth() || (isVerifiedActiveUser() && existing().uid == request.auth.uid))
+            (isNationalAdminAuth() || (isOperationalActiveUser() && existing().uid == request.auth.uid))
             && incoming().status == 'REVOKED'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedReason', 'updatedAt'])
           )

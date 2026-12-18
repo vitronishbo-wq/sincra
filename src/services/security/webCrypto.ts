@@ -59,6 +59,36 @@ export async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
+export async function derivePbkdf2Hex(
+  secret: string,
+  salt: string | Uint8Array,
+  iterations = 100_000,
+  keyLengthBits = 256
+): Promise<string> {
+  const cryptoApi = getCrypto();
+  const secretBytes = new Uint8Array(utf8ToBytes(secret));
+  const saltBytes =
+    typeof salt === 'string' ? new Uint8Array(utf8ToBytes(salt)) : new Uint8Array(salt);
+  const baseKey = await cryptoApi.subtle.importKey(
+    'raw',
+    secretBytes,
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await cryptoApi.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    keyLengthBits
+  );
+  return Array.from(new Uint8Array(derivedBits), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
  * Gera token aleatório de activação com 160 bits (>= 128 bits exigidos)
  * via crypto.getRandomValues e formatação Base32 agrupada.

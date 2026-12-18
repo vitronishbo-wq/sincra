@@ -100,13 +100,26 @@ import {
   readContingencyQueue,
   removeSyncedContingencyEntry,
 } from '../services/offline/contingencyQueue';
+import { SentinelLockOverlay, SentinelPinSetupModal } from '../components/SentinelLockOverlay';
+import { LoginPage } from '../pages/LoginPage';
 import {
   clearSentinelLockState,
+  clearSentinelUnlockedInRuntime,
   configureAndLockSentinel,
+  generateNonTrivialProvisionalPin6,
+  listTerminalSentinelOperators,
   readSentinelLockState,
+  shouldLockTerminalOnMount,
   validateShiftPinFormat,
   verifySentinelPin,
 } from '../services/auth/sentinelPin';
+import {
+  codenameToAuthEmail,
+  deriveCodenameAuthPassword,
+  isCodenameAuthEmail,
+  normalizeCodenameSlug,
+  validateCodenameFormat,
+} from '../services/auth/codenameAuth';
 import {
   evaluateSafeSwapDecision,
   initLiveUpdater,
@@ -117,6 +130,7 @@ import {
 import {
   buildOpaqueReference,
   computePublicKeyFingerprint,
+  derivePbkdf2Hex,
   exportPublicKeyJwk,
   generateActivationToken,
   generateEcdsaP256KeyPair,
@@ -5990,6 +6004,218 @@ describe('SINCRA — Dashboard Institucional Desktop/Mobile e AppShell', () => {
     deactivateDevSandbox();
   });
 });
+
+describe('SINCRA — Google Central Login, Codinome+PIN PBKDF2 e Bloqueio Zero-PII', () => {
+  it('deriva chaves PBKDF2-SHA256 com salt e credenciais determinísticas por codinome', async () => {
+    const h1 = await derivePbkdf2Hex('482915', 'salt-a', 1000, 256);
+    const h2 = await derivePbkdf2Hex('482915', 'salt-b', 1000, 256);
+    const h1Repeat = await derivePbkdf2Hex('482915', 'salt-a', 1000, 256);
+
+    expect(h1).toMatch(/^[a-f0-9]{64}$/);
+    expect(h1).toBe(h1Repeat);
+    expect(h1).not.toBe(h2);
+
+    const codeCheck = validateCodenameFormat(' op lua 01 ');
+    expect(codeCheck.valid).toBe(true);
+    expect(codeCheck.canonical).toBe('OP-LUA-01');
+    expect(normalizeCodenameSlug('OP-LUA-01')).toBe('op-lua-01');
+    expect(codenameToAuthEmail('OP-LUA-01')).toBe('op-lua-01@auth.sincra.ao');
+    expect(isCodenameAuthEmail('op-lua-01@auth.sincra.ao')).toBe(true);
+    expect(isCodenameAuthEmail('admin@minint.gov.ao')).toBe(false);
+
+    const p1 = await deriveCodenameAuthPassword('op-lua-01', '482915');
+    const p2 = await deriveCodenameAuthPassword('OP-LUA-01', '482915');
+    const p3 = await deriveCodenameAuthPassword('OP-LUA-01', '739104');
+    expect(p1).toBe(p2);
+    expect(p1).not.toBe(p3);
+    expect(p1.length).toBeGreaterThanOrEqual(40);
+  });
+
+  it('persiste hash PBKDF2-SHA256 no terminal, bloqueia ao reabrir (shouldLockTerminalOnMount) e lista operadores sem PII', async () => {
+    const storeData = new Map<string, string>();
+    const storageMock = {
+      get length() {
+        return storeData.size;
+      },
+      key: (idx: number) => Array.from(storeData.keys())[idx] ?? null,
+      getItem: (k: string) => storeData.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storeData.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storeData.delete(k);
+      },
+    };
+
+    const provPin = generateNonTrivialProvisionalPin6();
+    expect(validateShiftPinFormat(provPin).valid).toBe(true);
+
+    const rec = await configureAndLockSentinel('uid_op_9', provPin, false, storageMock, {
+      codename: 'OP-LUA-09',
+      roleLabel: 'Operador',
+      unitLabel: '1.ª Esquadra da Caála',
+    });
+    expect(rec.kdf).toBe('PBKDF2-SHA256');
+    expect(rec.iterations).toBe(100_000);
+    expect(rec.locked).toBe(false);
+
+    // Simula fecho e reabertura da app (runtime sem flag de desbloqueio)
+    clearSentinelUnlockedInRuntime('uid_op_9');
+    expect(shouldLockTerminalOnMount('uid_op_9', storageMock)).toBe(true);
+    expect(readSentinelLockState('uid_op_9', storageMock)?.locked).toBe(true);
+
+    const list = listTerminalSentinelOperators(storageMock);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toEqual({
+      uid: 'uid_op_9',
+      codename: 'OP-LUA-09',
+      roleLabel: 'Operador',
+      unitLabel: '1.ª Esquadra da Caála',
+    });
+
+    const unlockRes = await verifySentinelPin('uid_op_9', provPin, storageMock);
+    expect(unlockRes.ok).toBe(true);
+    expect(shouldLockTerminalOnMount('uid_op_9', storageMock)).toBe(false);
+
+    clearSentinelLockState('uid_op_9', storageMock);
+  });
+
+  it('renderiza SentinelLockOverlay apenas com Codinome · Perfil (zero nome civil, NIP ou email)', () => {
+    const actor: ActorContext = {
+      uid: 'uid_op_strict',
+      nome: 'Agente Civil Privado',
+      email: 'privado.confidencial@minint.gov.ao',
+      sessionAlias: 'OP-HMB-77',
+      role: 'OPERADOR',
+      rawRole: 'OPERADOR',
+      isLegacyCompat: false,
+      unidadeId: 'unit_esq_1_caala',
+      scopeType: 'UNIT',
+      scopeMode: 'EXACT',
+      scopeUnitId: 'unit_esq_1_caala',
+      provinceIds: ['huambo'],
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(SentinelLockOverlay, {
+        actor,
+        profileCodename: 'OP-HMB-77',
+        unitName: '1.ª Esquadra da Caála',
+        networkSyncState: 'Online',
+        pendingWritesCount: 0,
+        onUnlock: () => {},
+        onForceFullSignOut: () => {},
+      })
+    );
+
+    expect(html).toContain('OP-HMB-77 · Operador');
+    expect(html).toContain('Desbloquear Terminal');
+    expect(html).toContain('Esqueceu o PIN?');
+    expect(html).not.toContain('Agente Civil Privado');
+    expect(html).not.toContain('privado.confidencial@minint.gov.ao');
+
+    const modalHtml = renderToStaticMarkup(
+      createElement(SentinelPinSetupModal, {
+        open: true,
+        mandatory: true,
+        mustChangeAuthPin: true,
+        actor,
+        codename: 'OP-HMB-77',
+        onCompletePinSetup: async () => {},
+        onClose: () => {},
+        onLocked: () => {},
+      })
+    );
+    expect(modalHtml).toContain('Definir PIN Pessoal de 6 Dígitos');
+    expect(modalHtml).toContain('OP-HMB-77 · Operador');
+    expect(modalHtml).not.toContain('Agente Civil Privado');
+  });
+
+  it('renderiza LoginPage com separadores Operativo (Codinome + PIN) e Admin Central (Google)', () => {
+    const html = renderToStaticMarkup(
+      createElement(LoginPage, {
+        phase: 'unauthenticated',
+        authEmail: null,
+        error: null,
+        initialCodename: 'OP-LUA-01',
+        onSignIn: async () => {},
+        onSignInWithGoogle: async () => {},
+        onSignInWithCodenamePin: async () => {},
+        onSendPasswordReset: async () => {},
+        onRegisterBootstrap: async () => {},
+        onCompleteBootstrap: async () => {},
+        onResendVerification: async () => {},
+        onRecheckVerification: async () => {},
+        onSignOut: async () => {},
+      })
+    );
+
+    expect(html).toContain('Operativo (Codinome)');
+    expect(html).toContain('Admin Central (Google)');
+    expect(html).toContain('OP-LUA-01');
+    expect(html).toContain('Entrar no Terminal');
+  });
+
+  it('provisiona operativo CODENAME_PIN no sandbox com mustChangePin: true e conclui troca de PIN', async () => {
+    expect(activateDevSandbox(DEV_SANDBOX_ACCESS_CODE, 'central', 'ADMIN_NACIONAL')).toBe(true);
+    const adminActor: ActorContext = {
+      uid: 'dev_admin',
+      nome: 'Admin Central',
+      email: 'admin@minint.gov.ao',
+      role: 'ADMIN_NACIONAL',
+      rawRole: 'ADMIN_NACIONAL',
+      isLegacyCompat: false,
+      unidadeId: 'unit_comando_central',
+      scopeType: 'NATIONAL',
+      scopeMode: 'NATIONAL',
+      scopeUnitId: 'unit_comando_central',
+      provinceIds: ['luanda'],
+    };
+
+    const createdUid = await devSandboxRepositories.users.provisionUser(
+      {
+        authMethod: 'CODENAME_PIN',
+        codename: 'OP-TEST-44',
+        provisionalPin6: '482915',
+        nome: 'OP-TEST-44',
+        email: codenameToAuthEmail('OP-TEST-44'),
+        password: await deriveCodenameAuthPassword('OP-TEST-44', '482915'),
+        role: 'OPERADOR',
+        scopeType: 'UNIT',
+        scopeMode: 'EXACT',
+        scopeUnitId: 'unit_esq_1_caala',
+        unidadeId: 'unit_esq_1_caala',
+        provinceIds: ['huambo'],
+        estado: 'Ativo',
+      },
+      adminActor
+    );
+
+    const created = await devSandboxRepositories.users.getByUid(createdUid);
+    expect(created?.authMethod).toBe('CODENAME_PIN');
+    expect(created?.codename).toBe('OP-TEST-44');
+    expect(created?.mustChangePin).toBe(true);
+
+    await devSandboxRepositories.users.completeCodenamePinSetup(createdUid);
+    const reloaded = await devSandboxRepositories.users.getByUid(createdUid);
+    expect(reloaded?.mustChangePin).toBe(false);
+
+    deactivateDevSandbox();
+  });
+
+  it('firestore.rules mantém Opção A estrita para administração e restringe CODENAME_PIN a perfis não-nacionais', () => {
+    const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+    const rules = fs.readFileSync(rulesPath, 'utf8');
+
+    expect(rules).toContain('function isNationalAdminAuth()');
+    expect(rules).toContain('isVerifiedEmail()');
+    expect(rules).toContain('function isCodenamePinProfileP(p)');
+    expect(rules).toContain("p.role in ['OPERADOR', 'ADMIN_MUNICIPAL', 'ADMIN_PROVINCIAL', 'AUDITOR_PROVINCIAL']");
+    expect(rules).toContain('match /codename_registry/{codenameSlug}');
+    expect(rules).toContain('function allowSelfCompletePinSetup(userId, target, prev)');
+  });
+});
+
 
 
 

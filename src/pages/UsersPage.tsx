@@ -1,8 +1,29 @@
-import { Check, ChevronDown, ChevronUp, Copy, KeyRound, Plus, Shield, ShieldAlert, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  X,
+} from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { SyncBadge } from '../components/SyncBadge';
 import { UnitInlinePicker } from '../components/UnitInlinePicker';
 import { OFFICIAL_PROVINCES_SEED, getProvinceById } from '../data/angolaGeography';
+import {
+  codenameToAuthEmail,
+  normalizeCodename,
+  suggestOperationalCodename,
+  validateCodenameFormat,
+} from '../services/auth/codenameAuth';
+import {
+  generateNonTrivialProvisionalPin6,
+  validateShiftPinFormat,
+} from '../services/auth/sentinelPin';
 import { getRepositories } from '../services/repositories';
 import {
   ROLE_LABELS,
@@ -96,6 +117,17 @@ export function UsersPage({
   const [submitting, setSubmitting] = useState(false);
   const [showProvisionDetails, setShowProvisionDetails] = useState(false);
 
+  const [provisionMode, setProvisionMode] = useState<'CODENAME_PIN' | 'TOKEN'>('CODENAME_PIN');
+  const [codename, setCodename] = useState('');
+  const [provisionalPin6, setProvisionalPin6] = useState('');
+  const [issuedCreds, setIssuedCreds] = useState<{
+    codename: string;
+    pin6: string;
+    unitLabel: string;
+    roleLabel: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+
   const [nome, setNome] = useState('');
   const [targetLabel, setTargetLabel] = useState('');
   const [nomeCivil, setNomeCivil] = useState('');
@@ -124,7 +156,7 @@ export function UsersPage({
     return users.filter((u) => {
       const uUnit = unitMap.get(u.unidadeId);
       const resolved = resolveTerritorialScope(u, uUnit?.provinceId);
-      const opCode = getPersonnelOperationalCodename(u.uid).toLowerCase();
+      const opCode = (u.codename || getPersonnelOperationalCodename(u.uid)).toLowerCase();
       const unitLabel = uUnit ? formatUnitOptionLabel(uUnit).toLowerCase() : u.unidadeId.toLowerCase();
       const roleLabel = ROLE_LABELS[resolved.role].toLowerCase();
       const statusLabel = u.estado.toLowerCase();
@@ -175,8 +207,14 @@ export function UsersPage({
     const firstRole =
       (assignableRoles.includes('OPERADOR') ? 'OPERADOR' : assignableRoles[0]) ?? 'OPERADOR';
     const firstUnitId = scopedUnits[0]?.id ?? actor.unidadeId;
+    const firstUnitProv = unitMap.get(firstUnitId)?.provinceId ?? 'OP';
     setEditing(null);
+    setProvisionMode('CODENAME_PIN');
     setShowProvisionDetails(false);
+    setCodename(suggestOperationalCodename(firstUnitProv.slice(0, 3)));
+    setProvisionalPin6(generateNonTrivialProvisionalPin6());
+    setIssuedCreds(null);
+    setCopiedCreds(false);
     setNome('');
     setTargetLabel('');
     setNomeCivil('');
@@ -278,6 +316,54 @@ export function UsersPage({
           { canViewPii }
         );
         setModalOpen(false);
+      } else if (provisionMode === 'CODENAME_PIN') {
+        if (!isNationalAdmin) {
+          throw new Error(
+            'A criação de contas operacionais por Codinome + PIN é exclusiva do ADMIN_NACIONAL.'
+          );
+        }
+        const codeCheck = validateCodenameFormat(codename);
+        if (!codeCheck.valid) {
+          throw new Error(codeCheck.reason ?? 'Codinome operacional inválido.');
+        }
+        const pinCheck = validateShiftPinFormat(provisionalPin6);
+        if (!pinCheck.valid) {
+          throw new Error(pinCheck.reason ?? 'PIN provisório de 6 dígitos inválido.');
+        }
+        await repos.users.provisionUser(
+          {
+            nome: canUseCentralDirectory && nomeCivil.trim() ? nomeCivil.trim() : codeCheck.canonical,
+            ...(canUseCentralDirectory && numeroNip.trim() ? { numeroNip: numeroNip.trim() } : {}),
+            ...(canUseCentralDirectory && motivo.trim() ? { motivo: motivo.trim() } : {}),
+            email: codenameToAuthEmail(codeCheck.canonical),
+            password: provisionalPin6,
+            authMethod: 'CODENAME_PIN',
+            codename: codeCheck.canonical,
+            provisionalPin6,
+            mustChangePin: true,
+            role,
+            unidadeId,
+            scopeType,
+            scopeMode,
+            scopeUnitId: effectiveScopeUnitId,
+            provinceIds: effectiveProvinces,
+            estado: 'Ativo',
+          },
+          actor,
+          { canViewPii }
+        );
+        setIssuedCreds({
+          codename: codeCheck.canonical,
+          pin6: provisionalPin6,
+          unitLabel: selectedUnit ? formatUnitOptionLabel(selectedUnit) : unidadeId,
+          roleLabel: ROLE_LABELS[role],
+        });
+        setCopiedCreds(false);
+        setCodename(suggestOperationalCodename(selectedUnit?.provinceId.slice(0, 3) ?? 'OP'));
+        setProvisionalPin6(generateNonTrivialProvisionalPin6());
+        setNomeCivil('');
+        setNumeroNip('');
+        setMotivo('');
       } else {
         if (!isNationalAdmin) {
           throw new Error(
@@ -339,7 +425,7 @@ export function UsersPage({
                 : 'Em Nível 1 (Contenção), o provisionamento local de contas encontra-se suspenso.'
               : actor.isLegacyCompat && actor.scopeMode === 'EXACT'
                 ? 'Conta legada restrita à unidade original (EXACT). Atribuição territorial aguarda revisão do Administrador Nacional.'
-                : `Provisionamento controlado por Token de Activação Único vinculado ao código orgânico da unidade (${ROLE_LABELS[actor.role]}).`}
+                : `Provisionamento de operativos por Codinome + PIN provisório (6 dígitos) ou Token Único (${ROLE_LABELS[actor.role]}).`}
           </div>
         </div>
         {canManageInSector && isNationalAdmin && (
@@ -350,14 +436,14 @@ export function UsersPage({
             className="inline-flex items-center justify-center gap-1.5 min-h-[42px] rounded-lg bg-[#13294B] px-4 text-sm font-medium text-white hover:bg-[#1B3966] disabled:opacity-50 shrink-0"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
-            Emitir Token de Activação
+            Criar Operativo / Acesso
           </button>
         )}
       </div>
 
       {isAdmin && !isNationalAdmin && (
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
-          Novas contas são provisionadas exclusivamente por <strong>Token de Uso Único</strong> emitido pelo Comando Central (<span className="font-mono">ADMIN_NACIONAL</span>).
+          Novas contas operacionais são provisionadas exclusivamente pelo Comando Central (<span className="font-mono">ADMIN_NACIONAL</span>).
         </div>
       )}
 
@@ -417,7 +503,9 @@ export function UsersPage({
               return (
                 <tr key={u.uid} className="hover:bg-slate-50/80">
                   <td className="py-3 px-4 whitespace-nowrap font-medium">
-                    {canViewPii ? u.nome : getPersonnelOperationalCodename(u.uid)}
+                    {canViewPii
+                      ? u.nome
+                      : u.codename || getPersonnelOperationalCodename(u.uid)}
                   </td>
                   <td className="py-3 px-4 whitespace-nowrap font-mono text-xs">
                     {maskEmail(u.email, actor.role, canViewPii)}
@@ -474,19 +562,104 @@ export function UsersPage({
                 ) : (
                   <KeyRound className="h-4 w-4 text-[#13294B]" aria-hidden="true" />
                 )}
-                {editing ? 'Editar Utilizador' : 'Provisionar via Token Único'}
+                {editing ? 'Editar Utilizador' : 'Provisionar Operativo / Acesso'}
               </h2>
               <button
                 type="button"
                 aria-label="Fechar"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setIssuedCreds(null);
+                  setIssuedToken(null);
+                  setModalOpen(false);
+                }}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:bg-slate-100"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            {!editing && issuedToken && (
+            {!editing && isNationalAdmin && (
+              <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setProvisionMode('CODENAME_PIN')}
+                  className={`min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
+                    provisionMode === 'CODENAME_PIN'
+                      ? 'bg-[#13294B] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#13233D]'
+                  }`}
+                >
+                  Codinome + PIN (6 dígitos)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvisionMode('TOKEN')}
+                  className={`min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
+                    provisionMode === 'TOKEN'
+                      ? 'bg-[#13294B] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#13233D]'
+                  }`}
+                >
+                  Token de Activação
+                </button>
+              </div>
+            )}
+
+            {!editing && provisionMode === 'CODENAME_PIN' && issuedCreds && (
+              <div className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-emerald-950">
+                    Credenciais Iniciais Criadas (Exibição Única)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIssuedCreds(null)}
+                    className="min-h-[36px] px-2 text-xs font-semibold text-emerald-900 hover:underline"
+                  >
+                    Ocultar
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg border border-emerald-200 bg-white px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">Codinome</div>
+                    <div className="font-mono text-sm font-bold text-[#13233D] select-all">
+                      {issuedCreds.codename}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-emerald-200 bg-white px-3 py-2">
+                    <div className="text-[10px] font-semibold uppercase text-slate-500">
+                      PIN Provisório
+                    </div>
+                    <div className="font-mono text-sm font-bold tracking-[0.25em] text-[#13233D] select-all">
+                      {issuedCreds.pin6}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900">
+                  <span>
+                    {issuedCreds.roleLabel} · {issuedCreds.unitLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(
+                        `SINCRA — Codinome: ${issuedCreds.codename} | PIN Provisório: ${issuedCreds.pin6}`
+                      );
+                      setCopiedCreds(true);
+                    }}
+                    className="inline-flex items-center gap-1 min-h-[38px] rounded-md border border-emerald-300 bg-white px-3 py-1 font-semibold text-emerald-950 hover:bg-emerald-100"
+                  >
+                    {copiedCreds ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedCreds ? 'Copiado' : 'Copiar Credenciais'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-emerald-900">
+                  Na 1.ª entrada, o operador autenticará com este codinome + PIN provisório e definirá o seu PIN pessoal de 6 dígitos.
+                </p>
+              </div>
+            )}
+
+            {!editing && provisionMode === 'TOKEN' && issuedToken && (
               <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-amber-950">
@@ -549,9 +722,65 @@ export function UsersPage({
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 flex items-start gap-2">
                   <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>
-                    Emissão de tokens de activação requer perfil{' '}
+                    Provisionamento de contas requer perfil{' '}
                     <span className="font-mono font-semibold">ADMIN_NACIONAL</span>.
                   </span>
+                </div>
+              ) : provisionMode === 'CODENAME_PIN' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        Codinome Operacional
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCodename(
+                            suggestOperationalCodename(selectedUnit?.provinceId.slice(0, 3) ?? 'OP')
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#13294B] hover:underline"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        Gerar
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={codename}
+                      onChange={(e) => setCodename(normalizeCodename(e.target.value))}
+                      placeholder="OP-LUA-01"
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm font-mono uppercase"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <label className="block text-xs font-medium text-slate-700">
+                        PIN Provisório (6 dígitos)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setProvisionalPin6(generateNonTrivialProvisionalPin6())}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#13294B] hover:underline"
+                      >
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        Novo PIN
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      required
+                      value={provisionalPin6}
+                      onChange={(e) => setProvisionalPin6(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="849201"
+                      className="w-full min-h-[44px] rounded-lg border border-slate-300 px-3 text-sm font-mono tracking-[0.25em]"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div>
@@ -577,7 +806,12 @@ export function UsersPage({
                     onChange={(e) => syncDefaultsForRole(e.target.value as RoleCode, unidadeId)}
                     className="w-full min-h-[44px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
                   >
-                    {assignableRoles.map((r) => (
+                    {(editing || provisionMode === 'TOKEN'
+                      ? assignableRoles
+                      : assignableRoles.filter(
+                          (r) => r !== 'ADMIN_NACIONAL' && r !== 'AUDITOR_NACIONAL'
+                        )
+                    ).map((r) => (
                       <option key={r} value={r}>
                         {ROLE_LABELS[r]}
                       </option>
@@ -784,7 +1018,9 @@ export function UsersPage({
                   ? 'A processar...'
                   : editing
                     ? 'Guardar Alterações'
-                    : 'Emitir Token de Uso Único'}
+                    : provisionMode === 'CODENAME_PIN'
+                      ? 'Criar Operativo com PIN Provisório'
+                      : 'Emitir Token de Uso Único'}
               </button>
             </form>
           </div>

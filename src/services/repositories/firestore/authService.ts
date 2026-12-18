@@ -1,11 +1,14 @@
 import {
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut as firebaseSignOut,
+  updatePassword,
 } from 'firebase/auth';
 import type { IAuthService } from '../../../types';
 import {
@@ -64,6 +67,29 @@ export const firestoreAuthService: IAuthService = {
       email: cred.user.email,
       emailVerified: cred.user.emailVerified,
     };
+  },
+
+  async signInWithGoogle() {
+    const services = getFirebaseServices();
+    if (!services) {
+      throw new Error('Firebase não configurado.');
+    }
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(services.auth, provider);
+    return {
+      uid: cred.user.uid,
+      email: cred.user.email,
+      emailVerified: cred.user.emailVerified,
+    };
+  },
+
+  async updateCurrentUserPassword(newPassword) {
+    const services = getFirebaseServices();
+    if (!services?.auth.currentUser) {
+      throw new Error('Nenhum utilizador autenticado para actualizar o PIN.');
+    }
+    await updatePassword(services.auth.currentUser, newPassword);
   },
 
   async signOut() {

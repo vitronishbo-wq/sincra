@@ -155,10 +155,15 @@ export interface UpdatePersonnelInput extends CreatePersonnelInput {
   id: string;
 }
 
+export type UserAuthMethod = 'GOOGLE_EMAIL' | 'EMAIL_PASSWORD' | 'CODENAME_PIN';
+
 export interface AppUser {
   uid: string;
   nome: string;
   email: string;
+  authMethod?: UserAuthMethod;
+  codename?: string;
+  mustChangePin?: boolean;
   role: AnyUserRole;
   unidadeId: string;
   scopeType?: ScopeType;
@@ -186,6 +191,10 @@ export interface ProvisionUserInput {
   motivo?: string;
   email: string;
   password: string;
+  authMethod?: UserAuthMethod;
+  codename?: string;
+  provisionalPin6?: string;
+  mustChangePin?: boolean;
   role: RoleCode;
   unidadeId: string;
   scopeType: ScopeType;

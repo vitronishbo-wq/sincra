@@ -6,6 +6,7 @@ interface CentralLoginGateModalProps {
   error: string | null;
   transitioning: boolean;
   onAuthenticate: (email: string, password: string) => Promise<void>;
+  onAuthenticateWithGoogle?: () => Promise<void>;
   onCancel: () => Promise<void>;
 }
 
@@ -13,6 +14,7 @@ export function CentralLoginGateModal({
   error,
   transitioning,
   onAuthenticate,
+  onAuthenticateWithGoogle,
   onCancel,
 }: CentralLoginGateModalProps) {
   const isDevSandbox = import.meta.env.DEV && isDevSandboxRepositoriesActive();
@@ -42,6 +44,19 @@ export function CentralLoginGateModal({
     }
   };
 
+  const handleGoogleAuth = async () => {
+    if (!onAuthenticateWithGoogle) return;
+    setLocalError(null);
+    setSubmitting(true);
+    try {
+      await onAuthenticateWithGoogle();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Falha na autenticação Google.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const displayError = localError ?? error;
 
   return (
@@ -59,8 +74,8 @@ export function CentralLoginGateModal({
               Reautenticação Obrigatória
             </h1>
             <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-              O contexto operacional anterior e o cache local foram encerrados. Introduza
-              credenciais válidas de <strong className="text-white">ADMIN_NACIONAL</strong> activo.
+              O contexto operacional anterior e o cache local foram encerrados. Valide a sua
+              conta <strong className="text-white">ADMIN_NACIONAL</strong> com Google verificada.
             </p>
             {isDevSandbox && (
               <p className="text-[11px] text-amber-300 mt-1.5">
@@ -80,6 +95,45 @@ export function CentralLoginGateModal({
           </div>
         )}
 
+        {onAuthenticateWithGoogle && (
+          <div className="space-y-3">
+            <button
+              type="button"
+              disabled={submitting || transitioning}
+              onClick={() => void handleGoogleAuth()}
+              className="w-full min-h-[46px] rounded-lg bg-white hover:bg-slate-100 text-[#091529] text-sm font-bold flex items-center justify-center gap-2.5 transition-colors disabled:opacity-50"
+            >
+              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.08.73-2.46 1.16-4.22 1.16-3.25 0-6-2.19-6.98-5.14H1.01v3.14C3.02 21.14 7.19 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.02 14.01A7.18 7.18 0 0 1 4.64 12c0-.7.13-1.38.38-2.01V6.85H1.01A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.01 5.15l4.01-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.19 0 3.02 2.86 1.01 6.85l4.01 3.14C6 6.94 8.75 4.75 12 4.75Z"
+                />
+              </svg>
+              <span>Entrar com Conta Google</span>
+            </button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-white/10" />
+              <span className="mx-3 text-[10px] uppercase tracking-wider text-slate-400">
+                ou credenciais institucionais
+              </span>
+              <div className="flex-grow border-t border-white/10" />
+            </div>
+          </div>
+        )}
+
         <form onSubmit={(e) => void handleSubmit(e)} autoComplete="off" className="space-y-3.5">
           <div>
             <label htmlFor="central-email" className="block text-xs font-medium text-slate-200 mb-1.5">
@@ -90,7 +144,7 @@ export function CentralLoginGateModal({
               type="email"
               required
               autoComplete="off"
-              autoFocus
+              autoFocus={!onAuthenticateWithGoogle}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="comando.nacional@instituicao.ao"

@@ -10,6 +10,7 @@ import { useSincraData } from './hooks/useSincraData';
 import {
   readSentinelLockState,
   setSentinelLockedFlag,
+  shouldLockTerminalOnMount,
 } from './services/auth/sentinelPin';
 import {
   notifySafeUpdateWindow,
@@ -30,7 +31,8 @@ import { CentralIncidentsPage } from './pages/central/CentralIncidentsPage';
 import { CentralTerritoryPage } from './pages/central/CentralTerritoryPage';
 import { CentralZeroTrustPage } from './pages/central/CentralZeroTrustPage';
 import { SecurityPoliciesPage } from './pages/central/SecurityPoliciesPage';
-import type { ActorContext } from './types';
+import { ROLE_LABELS, type ActorContext } from './types';
+import { getPersonnelOperationalCodename } from './utils/masking';
 import { formatUnitOptionLabel } from './utils/unitCode';
 
 const SENTINEL_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -43,15 +45,21 @@ const LazyDevSandboxSwitcher = import.meta.env.DEV
 
 function OperationalWorkspace({
   actor,
+  profileCodename,
+  needsPinSetup,
   authError,
   onClearAuthError,
   onRequestCentralAccess,
+  onSwitchOperator,
   onSignOut,
 }: {
   actor: ActorContext;
+  profileCodename?: string;
+  needsPinSetup: boolean;
   authError: string | null;
   onClearAuthError: () => void;
   onRequestCentralAccess: (pendingWritesCount: number) => void;
+  onSwitchOperator: (codename: string, pendingWritesCount: number) => void;
   onSignOut: (pendingWritesCount: number) => void;
 }) {
   const data = useSincraData(actor, 'operational');
@@ -60,7 +68,7 @@ function OperationalWorkspace({
   const [incidentNotice, setIncidentNotice] = useState<string | null>(null);
   const [sentinelSetupOpen, setSentinelSetupOpen] = useState(false);
   const [sentinelLocked, setSentinelLocked] = useState<boolean>(() =>
-    Boolean(readSentinelLockState(actor.uid)?.locked)
+    !needsPinSetup && shouldLockTerminalOnMount(actor.uid)
   );
 
   const unitName = useMemo(() => {
@@ -68,14 +76,26 @@ function OperationalWorkspace({
     return found ? formatUnitOptionLabel(found) : actor.unidadeId;
   }, [actor.unidadeId, data.units]);
 
+  const safeCodename = useMemo(
+    () =>
+      profileCodename?.trim() ||
+      actor.sessionAlias ||
+      getPersonnelOperationalCodename(actor.uid),
+    [actor.sessionAlias, actor.uid, profileCodename]
+  );
+
   const openIncidentsCount = useMemo(
     () => data.incidents.filter((i) => i.estado !== 'RESOLVIDO').length,
     [data.incidents]
   );
 
   useEffect(() => {
-    setSentinelLocked(Boolean(readSentinelLockState(actor.uid)?.locked));
-  }, [actor.uid]);
+    if (needsPinSetup) {
+      setSentinelLocked(false);
+      return;
+    }
+    setSentinelLocked(shouldLockTerminalOnMount(actor.uid));
+  }, [actor.uid, needsPinSetup]);
 
   useEffect(() => {
     setLiveUpdateSafetyProvider({
@@ -98,7 +118,7 @@ function OperationalWorkspace({
   }, [actor, data.isOnline, data.loading, data.units.length]);
 
   useEffect(() => {
-    if (sentinelLocked) return;
+    if (sentinelLocked || needsPinSetup) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const resetIdleTimer = () => {
       if (timer) clearTimeout(timer);
@@ -106,7 +126,11 @@ function OperationalWorkspace({
       if (!existing) return;
       timer = setTimeout(() => {
         if (readSentinelLockState(actor.uid)) {
-          setSentinelLockedFlag(actor.uid, true);
+          setSentinelLockedFlag(actor.uid, true, undefined, {
+            codename: safeCodename,
+            roleLabel: ROLE_LABELS[actor.role],
+            unitLabel: unitName,
+          });
           setSentinelLocked(true);
         }
       }, SENTINEL_IDLE_TIMEOUT_MS);
@@ -119,27 +143,33 @@ function OperationalWorkspace({
       if (timer) clearTimeout(timer);
       events.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
     };
-  }, [actor.uid, sentinelLocked]);
+  }, [actor.role, actor.uid, needsPinSetup, safeCodename, sentinelLocked, unitName]);
 
   const handleLockTerminal = () => {
     const existing = readSentinelLockState(actor.uid);
     if (existing) {
-      setSentinelLockedFlag(actor.uid, true);
+      setSentinelLockedFlag(actor.uid, true, undefined, {
+        codename: safeCodename,
+        roleLabel: ROLE_LABELS[actor.role],
+        unitLabel: unitName,
+      });
       setSentinelLocked(true);
     } else {
       setSentinelSetupOpen(true);
     }
   };
 
-  if (sentinelLocked) {
+  if (sentinelLocked && !needsPinSetup) {
     return (
       <SentinelLockOverlay
         actor={actor}
+        profileCodename={profileCodename}
         unitName={unitName}
         networkSyncState={data.networkSyncState}
         pendingWritesCount={data.pendingWritesCount}
         capabilities={data.sectorCapabilities}
         onUnlock={() => setSentinelLocked(false)}
+        onSwitchOperator={onSwitchOperator}
         onForceFullSignOut={() => onSignOut(data.pendingWritesCount)}
       />
     );
@@ -318,6 +348,8 @@ function OperationalWorkspace({
       <SentinelPinSetupModal
         open={sentinelSetupOpen}
         actor={actor}
+        codename={profileCodename}
+        unitName={unitName}
         onClose={() => setSentinelSetupOpen(false)}
         onLocked={() => {
           setSentinelSetupOpen(false);
@@ -330,13 +362,31 @@ function OperationalWorkspace({
 
 function CentralWorkspace({
   actor,
+  profileCodename,
+  needsPinSetup,
+  onSwitchOperator,
   onSignOut,
 }: {
   actor: ActorContext;
+  profileCodename?: string;
+  needsPinSetup: boolean;
+  onSwitchOperator: (codename: string, pendingWritesCount: number) => void;
   onSignOut: (pendingWritesCount: number) => void;
 }) {
   const data = useSincraData(actor, 'central');
   const [activeRoute, setActiveRoute] = useState<CentralNavRoute>('command');
+  const [sentinelSetupOpen, setSentinelSetupOpen] = useState(false);
+  const [sentinelLocked, setSentinelLocked] = useState<boolean>(() =>
+    !needsPinSetup && shouldLockTerminalOnMount(actor.uid)
+  );
+
+  const safeCodename = useMemo(
+    () =>
+      profileCodename?.trim() ||
+      actor.sessionAlias ||
+      getPersonnelOperationalCodename(actor.uid),
+    [actor.sessionAlias, actor.uid, profileCodename]
+  );
 
   const lockdownCount = useMemo(
     () => data.securityPolicies.filter((p) => p.lockdown).length,
@@ -347,7 +397,74 @@ function CentralWorkspace({
     [data.incidents]
   );
 
+  useEffect(() => {
+    if (needsPinSetup) {
+      setSentinelLocked(false);
+      return;
+    }
+    setSentinelLocked(shouldLockTerminalOnMount(actor.uid));
+  }, [actor.uid, needsPinSetup]);
+
+  useEffect(() => {
+    if (sentinelLocked || needsPinSetup) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const resetIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      const existing = readSentinelLockState(actor.uid);
+      if (!existing) return;
+      timer = setTimeout(() => {
+        if (readSentinelLockState(actor.uid)) {
+          setSentinelLockedFlag(actor.uid, true, undefined, {
+            codename: safeCodename,
+            roleLabel: ROLE_LABELS[actor.role],
+            unitLabel: 'Administração Central',
+          });
+          setSentinelLocked(true);
+        }
+      }, SENTINEL_IDLE_TIMEOUT_MS);
+    };
+
+    resetIdleTimer();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
+    events.forEach((evt) => window.addEventListener(evt, resetIdleTimer, { passive: true }));
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, resetIdleTimer));
+    };
+  }, [actor.role, actor.uid, needsPinSetup, safeCodename, sentinelLocked]);
+
+  const handleLockTerminal = () => {
+    const existing = readSentinelLockState(actor.uid);
+    if (existing) {
+      setSentinelLockedFlag(actor.uid, true, undefined, {
+        codename: safeCodename,
+        roleLabel: ROLE_LABELS[actor.role],
+        unitLabel: 'Administração Central',
+      });
+      setSentinelLocked(true);
+    } else {
+      setSentinelSetupOpen(true);
+    }
+  };
+
+  if (sentinelLocked && !needsPinSetup) {
+    return (
+      <SentinelLockOverlay
+        actor={actor}
+        profileCodename={profileCodename}
+        unitName="Administração Central"
+        networkSyncState={data.networkSyncState}
+        pendingWritesCount={data.pendingWritesCount}
+        capabilities={data.sectorCapabilities}
+        onUnlock={() => setSentinelLocked(false)}
+        onSwitchOperator={onSwitchOperator}
+        onForceFullSignOut={() => onSignOut(data.pendingWritesCount)}
+      />
+    );
+  }
+
   return (
+    <>
     <CentralAdminShell
       activeRoute={activeRoute}
       onNavigate={setActiveRoute}
@@ -360,6 +477,7 @@ function CentralWorkspace({
       openIncidentsCount={openIncidentsCount}
       syncError={data.syncError}
       onDismissError={data.clearSyncError}
+      onLockTerminal={handleLockTerminal}
       onSignOut={() => onSignOut(data.pendingWritesCount)}
     >
       {data.loading ? (
@@ -449,12 +567,36 @@ function CentralWorkspace({
           )}
         </>
       )}
-    </CentralAdminShell>
+      </CentralAdminShell>
+      <SentinelPinSetupModal
+        open={sentinelSetupOpen}
+        actor={actor}
+        codename={profileCodename}
+        unitName="Administração Central"
+        onClose={() => setSentinelSetupOpen(false)}
+        onLocked={() => {
+          setSentinelSetupOpen(false);
+          setSentinelLocked(true);
+        }}
+      />
+    </>
   );
 }
 
 function SincraRouter() {
   const auth = useSincraAuth();
+  const [pendingOperatorCodename, setPendingOperatorCodename] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (auth.phase === 'authenticated' || auth.phase === 'central_authenticated') {
+      setPendingOperatorCodename(null);
+    }
+  }, [auth.phase]);
+
+  const handleSwitchOperator = (codename: string, pendingWritesCount: number) => {
+    setPendingOperatorCodename(codename);
+    void auth.signOut(pendingWritesCount);
+  };
 
   useEffect(() => {
     if (
@@ -482,6 +624,7 @@ function SincraRouter() {
           error={auth.error}
           transitioning={auth.centralTransitioning}
           onAuthenticate={auth.authenticateForCentralPanel}
+          onAuthenticateWithGoogle={auth.authenticateForCentralPanelWithGoogle}
           onCancel={auth.cancelCentralAccess}
         />
       );
@@ -491,6 +634,9 @@ function SincraRouter() {
       return (
         <CentralWorkspace
           actor={auth.actor}
+          profileCodename={auth.profile?.codename}
+          needsPinSetup={auth.needsPinSetup}
+          onSwitchOperator={handleSwitchOperator}
           onSignOut={(pending) => void auth.signOut(pending)}
         />
       );
@@ -500,9 +646,12 @@ function SincraRouter() {
       return (
         <OperationalWorkspace
           actor={auth.actor}
+          profileCodename={auth.profile?.codename}
+          needsPinSetup={auth.needsPinSetup}
           authError={auth.error}
           onClearAuthError={auth.clearError}
           onRequestCentralAccess={(pending) => void auth.requestCentralAccess(pending)}
+          onSwitchOperator={handleSwitchOperator}
           onSignOut={(pending) => void auth.signOut(pending)}
         />
       );
@@ -514,7 +663,10 @@ function SincraRouter() {
         authStage={auth.authStage}
         authEmail={auth.authEmail}
         error={auth.error}
+        initialCodename={pendingOperatorCodename}
         onSignIn={auth.signIn}
+        onSignInWithGoogle={auth.signInWithGoogle}
+        onSignInWithCodenamePin={auth.signInWithCodenamePin}
         onSendPasswordReset={auth.sendPasswordReset}
         onRegisterBootstrap={auth.registerBootstrapAccount}
         onCompleteBootstrap={auth.completeBootstrap}
@@ -531,6 +683,21 @@ function SincraRouter() {
   return (
     <>
       {mainView}
+      {(auth.phase === 'authenticated' || auth.phase === 'central_authenticated') &&
+        auth.actor &&
+        auth.needsPinSetup && (
+          <SentinelPinSetupModal
+            open
+            mandatory
+            mustChangeAuthPin={auth.mustChangeAuthPin}
+            actor={auth.actor}
+            codename={auth.profile?.codename}
+            onCompletePinSetup={auth.completeInitialPinSetup}
+            onSignOut={() => void auth.signOut(0)}
+            onClose={() => {}}
+            onLocked={() => {}}
+          />
+        )}
       {import.meta.env.DEV && auth.isSandboxActive && LazyDevSandboxSwitcher && (
         <Suspense fallback={null}>
           <LazyDevSandboxSwitcher />

@@ -171,6 +171,7 @@ export interface IUserRepository {
     actor: ActorContext,
     options?: { canViewPii?: boolean }
   ): Promise<void>;
+  completeCodenamePinSetup(uid: string): Promise<void>;
 }
 
 export interface IInventoryRepository {
@@ -273,6 +274,8 @@ export interface IAuthService {
     email: string,
     password: string
   ): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
+  signInWithGoogle(): Promise<{ uid: string; email: string | null; emailVerified: boolean }>;
+  updateCurrentUserPassword(newPassword: string): Promise<void>;
   signOut(): Promise<void>;
   isolateAndResetSession(options?: SessionIsolationOptions): Promise<SessionIsolationResult>;
   sendVerificationEmail(): Promise<void>;

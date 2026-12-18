@@ -1485,6 +1485,13 @@ export const devSandboxRepositories: SincraRepositories = {
         store.users.find((u) => u.email.toLowerCase() === normalized) ?? store.users[0];
       return { uid: matched.uid, email: matched.email, emailVerified: true };
     },
+    async signInWithGoogle() {
+      activeSession = buildSessionForRole('central', 'ADMIN_NACIONAL');
+      persistSessionToStorage(activeSession);
+      emitAuthState();
+      return { uid: activeSession.uid, email: activeSession.email, emailVerified: true };
+    },
+    async updateCurrentUserPassword() {},
     async signOut() {
       deactivateDevSandbox();
     },
@@ -2625,20 +2632,39 @@ export const devSandboxRepositories: SincraRepositories = {
       );
       if (!check.allowed) throw new Error(check.reason ?? 'Âmbito territorial inválido.');
 
+      const isCodenamePin = input.authMethod === 'CODENAME_PIN';
+      const canonicalCodename = isCodenamePin
+        ? (input.codename ?? input.nome).trim().toUpperCase()
+        : '';
+      if (isCodenamePin) {
+        const dup = store.users.some(
+          (u) => (u.codename ?? '').toUpperCase() === canonicalCodename
+        );
+        if (dup) {
+          throw new Error(`O codinome "${canonicalCodename}" já está atribuído.`);
+        }
+      }
+
       const uid = nextId('dev_user');
       const ts = nowIso();
       const isNationalProvisioner =
         actor.role === 'ADMIN_NACIONAL' && actor.scopeMode === 'NATIONAL';
-      const operationalAlias = getPersonnelOperationalCodename(uid);
+      const operationalAlias = isCodenamePin
+        ? canonicalCodename
+        : getPersonnelOperationalCodename(uid);
       const civilNome = input.nome.trim();
       const civilNip = (input.numeroNip?.trim() || 'PENDENTE').toUpperCase();
+      const hasCivilIdentity =
+        !isCodenamePin ||
+        (Boolean(civilNome) && civilNome !== canonicalCodename && !isOperationalCodename(civilNome)) ||
+        Boolean(input.numeroNip?.trim());
       const ancestors = buildExtendedAncestorIdsForUnit(targetUnit);
 
-      if (isNationalProvisioner) {
+      if (isNationalProvisioner && hasCivilIdentity) {
         store.centralIdentityDirectory = [
           {
             uid,
-            nomeCivil: civilNome,
+            nomeCivil: civilNome || canonicalCodename,
             numeroNip: civilNip,
             unidadeId: input.unidadeId,
             role: input.role,
@@ -2667,6 +2693,13 @@ export const devSandboxRepositories: SincraRepositories = {
           uid,
           nome: isNationalProvisioner ? operationalAlias : civilNome,
           email: input.email.trim().toLowerCase(),
+          ...(isCodenamePin
+            ? {
+                authMethod: 'CODENAME_PIN' as const,
+                codename: canonicalCodename,
+                mustChangePin: input.mustChangePin ?? true,
+              }
+            : {}),
           role: input.role,
           unidadeId: input.unidadeId,
           scopeType: input.scopeType,
@@ -2757,6 +2790,13 @@ export const devSandboxRepositories: SincraRepositories = {
         resumo: `Atualização de utilizador: ${targetDisplayRef} -> ${input.role}`,
       });
       notifyCollections('users', 'auditLogs', 'piiRecords');
+    },
+    async completeCodenamePinSetup(uid: string): Promise<void> {
+      const ts = nowIso();
+      store.users = store.users.map((u) =>
+        u.uid === uid ? { ...u, mustChangePin: false, updatedAt: ts } : u
+      );
+      notifyCollections('users');
     },
   },
 

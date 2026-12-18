@@ -9,7 +9,19 @@ import {
   subscribeTabSessionEvents,
 } from '../services/firebase/tabCoordination';
 import { hasPendingContingencyForUid } from '../services/offline/contingencyQueue';
-import { clearSentinelLockState } from '../services/auth/sentinelPin';
+import {
+  clearSentinelLockState,
+  configureAndLockSentinel,
+  markSentinelUnlockedInRuntime,
+  readSentinelLockState,
+  validateShiftPinFormat,
+} from '../services/auth/sentinelPin';
+import {
+  codenameToAuthEmail,
+  deriveCodenameAuthPassword,
+  isCodenameAuthEmail,
+  validateCodenameFormat,
+} from '../services/auth/codenameAuth';
 import {
   clearCentralSessionSigningKeys,
   clearSessionAlias,
@@ -19,15 +31,17 @@ import {
 } from '../services/security/localDeviceIdentity';
 import { getRepositories, isDevSandboxRepositoriesActive, subscribeDevSandboxRepositoryChanges } from '../services/repositories';
 import { fetchUnitSnapshot } from '../services/repositories/firestore/mappers';
-import type {
-  ActivateAccountWithTokenInput,
-  ActivationCodePreview,
-  ActorContext,
-  AppUser,
-  BootstrapAdminInput,
-  ProvinceId,
-  RoleCode,
+import {
+  ROLE_LABELS,
+  type ActivateAccountWithTokenInput,
+  type ActivationCodePreview,
+  type ActorContext,
+  type AppUser,
+  type BootstrapAdminInput,
+  type ProvinceId,
+  type RoleCode,
 } from '../types';
+import { getPersonnelOperationalCodename } from '../utils/masking';
 import { isProfileActiveForRules, resolveTerritorialScope } from '../utils/permissions';
 
 export type AuthPhase =
@@ -56,6 +70,8 @@ export interface AuthState {
   profile: AppUser | null;
   actor: ActorContext | null;
   bootstrapInitialized: boolean | null;
+  needsPinSetup: boolean;
+  mustChangeAuthPin: boolean;
   error: string | null;
   centralTransitioning: boolean;
 }
@@ -96,6 +112,8 @@ export function useSincraAuth() {
     profile: null,
     actor: null,
     bootstrapInitialized: null,
+    needsPinSetup: false,
+    mustChangeAuthPin: false,
     error: null,
     centralTransitioning: false,
   });
@@ -141,6 +159,8 @@ export function useSincraAuth() {
           profile: null,
           actor: null,
           bootstrapInitialized: null,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: null,
           centralTransitioning: false,
         });
@@ -187,6 +207,8 @@ export function useSincraAuth() {
           profile: null,
           actor: null,
           bootstrapInitialized: null,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: null,
           centralTransitioning: false,
         });
@@ -197,7 +219,8 @@ export function useSincraAuth() {
         return;
       }
 
-      if (!authUser.emailVerified) {
+      const maybeCodenameAccount = !authUser.emailVerified && isCodenameAuthEmail(authUser.email);
+      if (!authUser.emailVerified && !maybeCodenameAccount) {
         commitState({
           phase: 'email_unverified',
           authStage: 'idle',
@@ -206,6 +229,8 @@ export function useSincraAuth() {
           profile: null,
           actor: null,
           bootstrapInitialized: null,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: null,
           centralTransitioning: false,
         });
@@ -221,6 +246,22 @@ export function useSincraAuth() {
         ]);
 
         if (!profile) {
+          if (maybeCodenameAccount) {
+            commitState({
+              phase: 'missing_profile',
+              authStage: 'idle',
+              authUid: authUser.uid,
+              authEmail: authUser.email,
+              profile: null,
+              actor: null,
+              bootstrapInitialized: bootstrap.initialized,
+              needsPinSetup: false,
+              mustChangeAuthPin: false,
+              error: 'Conta operacional sem perfil institucional válido.',
+              centralTransitioning: false,
+            });
+            return;
+          }
           if (!bootstrap.initialized) {
             commitState({
               phase: 'needs_bootstrap',
@@ -230,6 +271,8 @@ export function useSincraAuth() {
               profile: null,
               actor: null,
               bootstrapInitialized: false,
+              needsPinSetup: false,
+              mustChangeAuthPin: false,
               error: null,
               centralTransitioning: false,
             });
@@ -244,7 +287,32 @@ export function useSincraAuth() {
             profile: null,
             actor: null,
             bootstrapInitialized: true,
+            needsPinSetup: false,
+            mustChangeAuthPin: false,
             error: 'Perfil institucional não encontrado.',
+            centralTransitioning: false,
+          });
+          return;
+        }
+
+        // Impede qualquer conta sem email verificado que não seja CODENAME_PIN não-nacional
+        const validCodenameAuth =
+          profile.authMethod === 'CODENAME_PIN' &&
+          profile.role !== 'ADMIN_NACIONAL' &&
+          profile.role !== 'AUDITOR_NACIONAL' &&
+          profile.scopeMode !== 'NATIONAL';
+        if (!authUser.emailVerified && !validCodenameAuth) {
+          commitState({
+            phase: 'email_unverified',
+            authStage: 'idle',
+            authUid: authUser.uid,
+            authEmail: authUser.email,
+            profile: null,
+            actor: null,
+            bootstrapInitialized: bootstrap.initialized,
+            needsPinSetup: false,
+            mustChangeAuthPin: false,
+            error: null,
             centralTransitioning: false,
           });
           return;
@@ -267,6 +335,8 @@ export function useSincraAuth() {
               profile: null,
               actor: null,
               bootstrapInitialized: bootstrap.initialized,
+              needsPinSetup: false,
+              mustChangeAuthPin: false,
               error:
                 switchCheck.reason ??
                 'Troca de conta bloqueada até concluir isolamento anterior.',
@@ -296,6 +366,8 @@ export function useSincraAuth() {
             profile: null,
             actor: null,
             bootstrapInitialized: bootstrap.initialized,
+            needsPinSetup: false,
+            mustChangeAuthPin: false,
             error: hasPending
               ? 'Conta bloqueada pelo Administrador. Registos offline locais preservados na fila de contingência.'
               : 'Conta bloqueada pelo Administrador.',
@@ -356,6 +428,8 @@ export function useSincraAuth() {
                 profile: null,
                 actor: null,
                 bootstrapInitialized: bootstrap.initialized,
+                needsPinSetup: false,
+                mustChangeAuthPin: false,
                 error: hasPending
                   ? `Dispositivo revogado remotamente (${devRecord.revokedReason ?? 'bloqueio administrativo'}). Registos offline preservados na fila de contingência.`
                   : `Dispositivo revogado remotamente (${devRecord.revokedReason ?? 'bloqueio administrativo'}).`,
@@ -381,6 +455,8 @@ export function useSincraAuth() {
                 profile: null,
                 actor: null,
                 bootstrapInitialized: bootstrap.initialized,
+                needsPinSetup: false,
+                mustChangeAuthPin: false,
                 error: hasPending
                   ? `${msg} Registos offline locais preservados.`
                   : msg,
@@ -404,6 +480,11 @@ export function useSincraAuth() {
           markTabSessionActive(authUser.uid);
         }
 
+        const hasLocalPin = Boolean(readSentinelLockState(authUser.uid));
+        const mustChangeAuthPin =
+          profile.authMethod === 'CODENAME_PIN' && profile.mustChangePin === true;
+        const needsPinSetup = !isSandbox && (mustChangeAuthPin || !hasLocalPin);
+
         commitState({
           phase: nextPhase,
           authStage: 'idle',
@@ -412,6 +493,8 @@ export function useSincraAuth() {
           profile,
           actor,
           bootstrapInitialized: bootstrap.initialized,
+          needsPinSetup,
+          mustChangeAuthPin,
           error: null,
           centralTransitioning: false,
         });
@@ -420,6 +503,8 @@ export function useSincraAuth() {
           ...prev,
           phase: 'unauthenticated',
           authStage: 'idle',
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: formatReadableSyncError(err),
           centralTransitioning: false,
         }));
@@ -451,6 +536,8 @@ export function useSincraAuth() {
               profile: null,
               actor: null,
               bootstrapInitialized: null,
+              needsPinSetup: false,
+              mustChangeAuthPin: false,
               error: null,
               centralTransitioning: false,
             }
@@ -480,6 +567,8 @@ export function useSincraAuth() {
                 authEmail: null,
                 profile: null,
                 actor: null,
+                needsPinSetup: false,
+                mustChangeAuthPin: false,
                 error: 'Sessão encerrada noutra aba do navegador.',
                 centralTransitioning: false,
               }));
@@ -551,6 +640,8 @@ export function useSincraAuth() {
                 profile: null,
                 actor: null,
                 bootstrapInitialized: bootstrapInitializedRef.current,
+                needsPinSetup: false,
+                mustChangeAuthPin: false,
                 error: hasPending
                   ? `Dispositivo revogado remotamente (${current.revokedReason ?? 'bloqueio administrativo'}). Registos offline preservados na fila de contingência.`
                   : `Dispositivo revogado remotamente (${current.revokedReason ?? 'bloqueio administrativo'}).`,
@@ -590,6 +681,105 @@ export function useSincraAuth() {
       }
     },
     [commitState, repos, resolveUserSession]
+  );
+
+  const signInWithGoogle = useCallback(async () => {
+    commitState((prev) => ({ ...prev, error: null, authStage: 'authenticating' }));
+    try {
+      const user = await repos.auth.signInWithGoogle();
+      await resolveUserSession(user, { force: true });
+    } catch (err) {
+      commitState((prev) => ({
+        ...prev,
+        authStage: 'idle',
+        error: formatReadableSyncError(err),
+      }));
+      throw err;
+    }
+  }, [commitState, repos, resolveUserSession]);
+
+  const signInWithCodenamePin = useCallback(
+    async (rawCodename: string, pin6: string) => {
+      const codeCheck = validateCodenameFormat(rawCodename);
+      if (!codeCheck.valid) {
+        const msg = codeCheck.reason ?? 'Codinome operacional inválido.';
+        commitState((prev) => ({ ...prev, authStage: 'idle', error: msg }));
+        throw new Error(msg);
+      }
+      if (!/^\d{6}$/.test(pin6)) {
+        const msg = 'Introduza o PIN de 6 dígitos.';
+        commitState((prev) => ({ ...prev, authStage: 'idle', error: msg }));
+        throw new Error(msg);
+      }
+
+      commitState((prev) => ({ ...prev, error: null, authStage: 'authenticating' }));
+      try {
+        const email = codenameToAuthEmail(codeCheck.canonical);
+        const derivedPassword = await deriveCodenameAuthPassword(codeCheck.canonical, pin6);
+        const user = await repos.auth.signIn(email, derivedPassword);
+        const profile = await repos.users.getByUid(user.uid);
+        if (profile && profile.authMethod === 'CODENAME_PIN' && !profile.mustChangePin) {
+          const scope = resolveTerritorialScope(profile);
+          await configureAndLockSentinel(user.uid, pin6, false, undefined, {
+            codename: profile.codename || codeCheck.canonical,
+            roleLabel: ROLE_LABELS[scope.role],
+            unitLabel: profile.unidadeId,
+          });
+          markSentinelUnlockedInRuntime(user.uid);
+        }
+        await resolveUserSession(user, { force: true });
+      } catch (err) {
+        commitState((prev) => ({
+          ...prev,
+          authStage: 'idle',
+          error: formatReadableSyncError(err),
+        }));
+        throw err;
+      }
+    },
+    [commitState, repos, resolveUserSession]
+  );
+
+  const completeInitialPinSetup = useCallback(
+    async (newPin6: string) => {
+      const check = validateShiftPinFormat(newPin6);
+      if (!check.valid) {
+        throw new Error(check.reason ?? 'PIN inválido.');
+      }
+      if (!state.authUid || !state.actor || !state.profile) {
+        throw new Error('Sessão autenticada necessária para definir o PIN.');
+      }
+      const isCodenameFirstLogin =
+        state.profile.authMethod === 'CODENAME_PIN' && state.profile.mustChangePin === true;
+
+      if (isCodenameFirstLogin) {
+        const canonical = state.profile.codename || state.actor.nome;
+        const newAuthPassword = await deriveCodenameAuthPassword(canonical, newPin6);
+        await repos.auth.updateCurrentUserPassword(newAuthPassword);
+        await repos.users.completeCodenamePinSetup(state.authUid);
+      }
+
+      const safeCodename =
+        state.profile.codename ||
+        state.actor.sessionAlias ||
+        getPersonnelOperationalCodename(state.actor.uid);
+
+      await configureAndLockSentinel(state.actor.uid, newPin6, false, undefined, {
+        codename: safeCodename,
+        roleLabel: ROLE_LABELS[state.actor.role],
+        unitLabel: state.actor.unidadeId,
+      });
+      markSentinelUnlockedInRuntime(state.actor.uid);
+
+      commitState((prev) => ({
+        ...prev,
+        profile: prev.profile ? { ...prev.profile, mustChangePin: false } : null,
+        needsPinSetup: false,
+        mustChangeAuthPin: false,
+        error: null,
+      }));
+    },
+    [commitState, repos, state.actor, state.authUid, state.profile]
   );
 
   /**
@@ -648,6 +838,8 @@ export function useSincraAuth() {
           profile: null,
           actor: null,
           bootstrapInitialized: state.bootstrapInitialized,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: null,
           centralTransitioning: false,
         });
@@ -678,6 +870,8 @@ export function useSincraAuth() {
         profile: null,
         actor: null,
         bootstrapInitialized: state.bootstrapInitialized,
+        needsPinSetup: false,
+        mustChangeAuthPin: false,
         error: null,
         centralTransitioning: false,
       });
@@ -702,10 +896,83 @@ export function useSincraAuth() {
       profile: null,
       actor: null,
       bootstrapInitialized: state.bootstrapInitialized,
+      needsPinSetup: false,
+      mustChangeAuthPin: false,
       error: null,
       centralTransitioning: false,
     });
   }, [commitState, repos, state.bootstrapInitialized]);
+
+  const validateAndEnterCentralSession = useCallback(
+    async (authUser: { uid: string; email: string | null; emailVerified: boolean }) => {
+      if (!authUser.emailVerified) {
+        await repos.auth.isolateAndResetSession({
+          flushPendingOnline: false,
+          allowPurgeWithoutFlush: true,
+        });
+        throw new Error(
+          'Acesso à Administração Central negado: conta institucional ainda não verificada.'
+        );
+      }
+
+      const isSandbox = import.meta.env.DEV && isDevSandboxRepositoriesActive();
+      if (!isSandbox) {
+        const switchCheck = canSwitchAccountInBrowser(authUser.uid);
+        if (!switchCheck.allowed) {
+          await repos.auth.signOut();
+          throw new Error(
+            switchCheck.reason ?? 'Troca para Painel Central bloqueada por cache anterior pendente.'
+          );
+        }
+      }
+
+      // Leitura directa no servidor (nunca em cache offline)
+      const [profile, bootstrap] = await Promise.all([
+        repos.users.getByUid(authUser.uid, { fromServer: true }),
+        repos.bootstrap.getBootstrapStatus(),
+      ]);
+
+      if (
+        !profile ||
+        profile.estado !== 'Ativo' ||
+        profile.status !== 'Ativo' ||
+        profile.role !== 'ADMIN_NACIONAL' ||
+        profile.scopeType !== 'NATIONAL' ||
+        profile.scopeMode !== 'NATIONAL'
+      ) {
+        await repos.auth.isolateAndResetSession({
+          flushPendingOnline: false,
+          allowPurgeWithoutFlush: true,
+        });
+        throw new Error(
+          'Acesso exclusivo à Administração Central negado. Exige conta ADMIN_NACIONAL activa com âmbito NATIONAL.'
+        );
+      }
+
+      const actor = buildActorFromProfile(profile);
+      if (isSandbox) {
+        const { switchDevSandboxPanel } = await import('../dev/devSandboxRepository');
+        switchDevSandboxPanel('central');
+      } else {
+        markTabSessionActive(authUser.uid);
+      }
+      const needsPinSetup = !isSandbox && !readSentinelLockState(authUser.uid);
+      commitState({
+        phase: 'central_authenticated',
+        authStage: 'idle',
+        authUid: authUser.uid,
+        authEmail: authUser.email,
+        profile,
+        actor,
+        bootstrapInitialized: bootstrap.initialized,
+        needsPinSetup,
+        mustChangeAuthPin: false,
+        error: null,
+        centralTransitioning: false,
+      });
+    },
+    [commitState, repos]
+  );
 
   const authenticateForCentralPanel = useCallback(
     async (email: string, password: string) => {
@@ -718,67 +985,7 @@ export function useSincraAuth() {
 
       try {
         const authUser = await repos.auth.signIn(email, password);
-        if (!authUser.emailVerified) {
-          await repos.auth.isolateAndResetSession({
-            flushPendingOnline: false,
-            allowPurgeWithoutFlush: true,
-          });
-          throw new Error(
-            'Acesso à Administração Central negado: email institucional ainda não verificado.'
-          );
-        }
-
-        if (!(import.meta.env.DEV && isDevSandboxRepositoriesActive())) {
-          const switchCheck = canSwitchAccountInBrowser(authUser.uid);
-          if (!switchCheck.allowed) {
-            await repos.auth.signOut();
-            throw new Error(
-              switchCheck.reason ?? 'Troca para Painel Central bloqueada por cache anterior pendente.'
-            );
-          }
-        }
-
-        // Leitura directa no servidor (nunca em cache offline)
-        const [profile, bootstrap] = await Promise.all([
-          repos.users.getByUid(authUser.uid, { fromServer: true }),
-          repos.bootstrap.getBootstrapStatus(),
-        ]);
-
-        if (
-          !profile ||
-          profile.estado !== 'Ativo' ||
-          profile.status !== 'Ativo' ||
-          profile.role !== 'ADMIN_NACIONAL' ||
-          profile.scopeType !== 'NATIONAL' ||
-          profile.scopeMode !== 'NATIONAL'
-        ) {
-          await repos.auth.isolateAndResetSession({
-            flushPendingOnline: false,
-            allowPurgeWithoutFlush: true,
-          });
-          throw new Error(
-            'Acesso exclusivo à Administração Central negado. Exige conta ADMIN_NACIONAL activa com âmbito NATIONAL.'
-          );
-        }
-
-        const actor = buildActorFromProfile(profile);
-        if (import.meta.env.DEV && isDevSandboxRepositoriesActive()) {
-          const { switchDevSandboxPanel } = await import('../dev/devSandboxRepository');
-          switchDevSandboxPanel('central');
-        } else {
-          markTabSessionActive(authUser.uid);
-        }
-        commitState({
-          phase: 'central_authenticated',
-          authStage: 'idle',
-          authUid: authUser.uid,
-          authEmail: authUser.email,
-          profile,
-          actor,
-          bootstrapInitialized: bootstrap.initialized,
-          error: null,
-          centralTransitioning: false,
-        });
+        await validateAndEnterCentralSession(authUser);
       } catch (err) {
         const message = formatReadableSyncError(err);
         commitState((prev) => ({
@@ -788,6 +995,8 @@ export function useSincraAuth() {
           authEmail: null,
           profile: null,
           actor: null,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: message,
           centralTransitioning: false,
         }));
@@ -796,8 +1005,39 @@ export function useSincraAuth() {
         isIsolatingRef.current = false;
       }
     },
-    [commitState, repos]
+    [commitState, repos, validateAndEnterCentralSession]
   );
+
+  const authenticateForCentralPanelWithGoogle = useCallback(async () => {
+    isIsolatingRef.current = true;
+    commitState((prev) => ({
+      ...prev,
+      error: null,
+      centralTransitioning: true,
+    }));
+
+    try {
+      const authUser = await repos.auth.signInWithGoogle();
+      await validateAndEnterCentralSession(authUser);
+    } catch (err) {
+      const message = formatReadableSyncError(err);
+      commitState((prev) => ({
+        ...prev,
+        phase: 'central_reauth_required',
+        authUid: null,
+        authEmail: null,
+        profile: null,
+        actor: null,
+        needsPinSetup: false,
+        mustChangeAuthPin: false,
+        error: message,
+        centralTransitioning: false,
+      }));
+      throw err;
+    } finally {
+      isIsolatingRef.current = false;
+    }
+  }, [commitState, repos, validateAndEnterCentralSession]);
 
   const registerBootstrapAccount = useCallback(
     async (email: string, password: string) => {
@@ -870,6 +1110,8 @@ export function useSincraAuth() {
           profile: null,
           actor: null,
           bootstrapInitialized: null,
+          needsPinSetup: false,
+          mustChangeAuthPin: false,
           error: null,
           centralTransitioning: false,
         });
@@ -907,6 +1149,8 @@ export function useSincraAuth() {
         profile: null,
         actor: null,
         bootstrapInitialized: state.bootstrapInitialized,
+        needsPinSetup: false,
+        mustChangeAuthPin: false,
         error: preservedAlert,
         centralTransitioning: false,
       });
@@ -969,11 +1213,15 @@ export function useSincraAuth() {
   return {
     ...state,
     signIn,
+    signInWithGoogle,
+    signInWithCodenamePin,
+    completeInitialPinSetup,
     signOut,
     clearError,
     requestCentralAccess,
     cancelCentralAccess,
     authenticateForCentralPanel,
+    authenticateForCentralPanelWithGoogle,
     registerBootstrapAccount,
     completeBootstrap,
     verifyActivationToken,
