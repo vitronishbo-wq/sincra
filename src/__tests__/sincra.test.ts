@@ -170,6 +170,7 @@ import {
   type Movement,
   type Personnel,
   type PiiRecord,
+  type ProvinceId,
   type SecurityPolicy,
   type SyncMetadata,
   type Unit,
@@ -232,8 +233,11 @@ import {
 } from '../utils/unitTopology';
 import { ANGOLA_PROJECTED_PROVINCES } from '../data/angolaVectorMapData';
 import {
+  clampSvgMarkerPosition,
   getProvinceBounds,
+  isPointInProvincePolygon,
   isValidAngolaCoordinates,
+  parseSvgPolygonPoints,
   resolveUnitMapPositions,
   wgs84ToSvg,
 } from '../utils/provinceGeometry';
@@ -753,7 +757,32 @@ describe('SINCRA — Mapa SVG, Projecção WGS84 e Dados de Teste', () => {
     expect(positions.get('unit-cazenga')?.source).toBe('PROVINCE_ESTIMATE');
   });
 
-  it('garante geometria poligonal fiel das 21 províncias (Lei n.º 14/24) alinhada a wgs84ToSvg', () => {
+  it('separa projecção WGS84 pura do clamp visual de marcadores (incluindo costa de Cabinda)', () => {
+    // Extremo noroeste válido dentro da ANGOLA_BBOX: wgs84ToSvg não força clamp [4..496, 4..546]
+    const [rawX, rawY] = wgs84ToSvg(-4.45, 11.75);
+    expect(rawX).toBeLessThan(4);
+    expect(rawY).toBeLessThan(4);
+
+    const [clampedX, clampedY] = clampSvgMarkerPosition(rawX, rawY);
+    expect(clampedX).toBe(4);
+    expect(clampedY).toBe(4);
+
+    // Porto/cidade de Cabinda (-5.55, 12.19) preserva projecção fiel e resolve marcador sem falha
+    const [portX, portY] = wgs84ToSvg(-5.55, 12.19);
+    expect(portX).toBe(19.8);
+    expect(portY).toBe(46.5);
+
+    const cabindaPortUnit: Unit = {
+      ...SAMPLE_UNITS[0],
+      id: 'unit-cabinda-porto',
+      provinceId: 'cabinda',
+      coordenadas: { latitude: -5.55, longitude: 12.19, verification: 'VERIFIED' },
+    };
+    const cabPos = resolveUnitMapPositions([cabindaPortUnit], 'cabinda').get('unit-cabinda-porto');
+    expect(cabPos).toEqual({ x: 19.8, y: 46.5, source: 'GPS_VERIFIED' });
+  });
+
+  it('garante geometria poligonal limpa das 21 províncias (sem duplicados, auto-intersecções ou sobreposições)', () => {
     expect(ANGOLA_PROJECTED_PROVINCES).toHaveLength(21);
     const ids = new Set(ANGOLA_PROJECTED_PROVINCES.map((p) => p.provinceId));
     expect(ids.has('icolo_e_bengo')).toBe(true);
@@ -761,22 +790,147 @@ describe('SINCRA — Mapa SVG, Projecção WGS84 e Dados de Teste', () => {
     expect(ids.has('cubango')).toBe(true);
     expect(ids.has('cuando')).toBe(true);
 
+    const ccw = (
+      p1: readonly [number, number],
+      p2: readonly [number, number],
+      p3: readonly [number, number]
+    ) => (p3[1] - p1[1]) * (p2[0] - p1[0]) - (p2[1] - p1[1]) * (p3[0] - p1[0]);
+
+    const strictSegIntersect = (
+      a: readonly [number, number],
+      b: readonly [number, number],
+      c: readonly [number, number],
+      d: readonly [number, number]
+    ) => {
+      if (
+        (a[0] === c[0] && a[1] === c[1]) ||
+        (a[0] === d[0] && a[1] === d[1]) ||
+        (b[0] === c[0] && b[1] === c[1]) ||
+        (b[0] === d[0] && b[1] === d[1])
+      ) {
+        return false;
+      }
+      const d1 = ccw(c, d, a);
+      const d2 = ccw(c, d, b);
+      const d3 = ccw(a, b, c);
+      const d4 = ccw(a, b, d);
+      return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+    };
+
+    const polygons = ANGOLA_PROJECTED_PROVINCES.map((prov) => ({
+      provinceId: prov.provinceId,
+      bounds: getProvinceBounds(prov.provinceId),
+      pts: parseSvgPolygonPoints(prov.pathD),
+    }));
+
+    const duplicateVertices: string[] = [];
+    const foldbacks: string[] = [];
+    const selfIntersections: string[] = [];
+    const crossIntersections: string[] = [];
+
     for (const prov of ANGOLA_PROJECTED_PROVINCES) {
-      const vertices = prov.pathD.split(' L').length;
-      expect(vertices).toBeGreaterThanOrEqual(20);
+      const pts = parseSvgPolygonPoints(prov.pathD);
+      expect(pts.length).toBeGreaterThanOrEqual(20);
       const bounds = getProvinceBounds(prov.provinceId);
       expect(bounds.minX).toBeGreaterThan(0);
       expect(bounds.maxX).toBeLessThan(500);
       expect(bounds.minY).toBeGreaterThan(0);
       expect(bounds.maxY).toBeLessThan(550);
+
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const c = pts[(i + 2) % pts.length];
+        if (a[0] === b[0] && a[1] === b[1]) {
+          duplicateVertices.push(`${prov.provinceId}[${i}]`);
+        }
+
+        const v1x = b[0] - a[0];
+        const v1y = b[1] - a[1];
+        const v2x = c[0] - b[0];
+        const v2y = c[1] - b[1];
+        const cross = v1x * v2y - v1y * v2x;
+        const dot = v1x * v2x + v1y * v2y;
+        if (Math.abs(cross) < 1e-6 && dot < 0) {
+          foldbacks.push(`${prov.provinceId}[${i}]`);
+        }
+
+        for (let j = i + 2; j < pts.length; j++) {
+          if (i === 0 && j === pts.length - 1) continue;
+          const p = pts[j];
+          const q = pts[(j + 1) % pts.length];
+          if (strictSegIntersect(a, b, p, q)) {
+            selfIntersections.push(`${prov.provinceId}[${i}x${j}]`);
+          }
+        }
+      }
     }
 
-    const [lx, ly] = wgs84ToSvg(-8.8383, 13.2344);
-    const luandaBounds = getProvinceBounds('luanda');
-    expect(lx).toBeGreaterThanOrEqual(luandaBounds.minX);
-    expect(lx).toBeLessThanOrEqual(luandaBounds.maxX);
-    expect(ly).toBeGreaterThanOrEqual(luandaBounds.minY);
-    expect(ly).toBeLessThanOrEqual(luandaBounds.maxY);
+    // Zero intersecções/sobreposições entre quaisquer pares de províncias distintas
+    for (let i = 0; i < polygons.length; i++) {
+      for (let j = i + 1; j < polygons.length; j++) {
+        const b1 = polygons[i].bounds;
+        const b2 = polygons[j].bounds;
+        if (b1.maxX < b2.minX || b2.maxX < b1.minX || b1.maxY < b2.minY || b2.maxY < b1.minY) {
+          continue;
+        }
+        const p1 = polygons[i].pts;
+        const p2 = polygons[j].pts;
+        for (let aIdx = 0; aIdx < p1.length; aIdx++) {
+          const a = p1[aIdx];
+          const b = p1[(aIdx + 1) % p1.length];
+          const minAx = Math.min(a[0], b[0]);
+          const maxAx = Math.max(a[0], b[0]);
+          const minAy = Math.min(a[1], b[1]);
+          const maxAy = Math.max(a[1], b[1]);
+          for (let bIdx = 0; bIdx < p2.length; bIdx++) {
+            const c = p2[bIdx];
+            const d = p2[(bIdx + 1) % p2.length];
+            if (
+              Math.max(c[0], d[0]) < minAx ||
+              Math.min(c[0], d[0]) > maxAx ||
+              Math.max(c[1], d[1]) < minAy ||
+              Math.min(c[1], d[1]) > maxAy
+            ) {
+              continue;
+            }
+            if (strictSegIntersect(a, b, c, d)) {
+              crossIntersections.push(`${polygons[i].provinceId}[${aIdx}]x${polygons[j].provinceId}[${bIdx}]`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(duplicateVertices).toEqual([]);
+    expect(foldbacks).toEqual([]);
+    expect(selfIntersections).toEqual([]);
+    expect(crossIntersections).toEqual([]);
+  });
+
+  it('valida inclusão real point-in-polygon (PIP) via wgs84ToSvg nas 12 localidades críticas', () => {
+    const cases: Array<{ label: string; lat: number; lon: number; expected: ProvinceId }> = [
+      { label: 'Luanda', lat: -8.8383, lon: 13.2344, expected: 'luanda' },
+      { label: 'Catete (Icolo e Bengo)', lat: -9.11, lon: 13.7, expected: 'icolo_e_bengo' },
+      { label: 'Caxito (Bengo)', lat: -8.5785, lon: 13.6643, expected: 'bengo' },
+      { label: 'Huambo', lat: -12.7761, lon: 15.7392, expected: 'huambo' },
+      { label: 'Cabinda interior', lat: -5.55, lon: 12.25, expected: 'cabinda' },
+      { label: 'Dundo', lat: -7.38, lon: 20.83, expected: 'lunda_norte' },
+      { label: 'Saurimo', lat: -9.6608, lon: 20.3916, expected: 'lunda_sul' },
+      { label: 'Luena', lat: -11.7833, lon: 19.9167, expected: 'moxico' },
+      { label: 'Cazombo', lat: -11.8833, lon: 22.9, expected: 'moxico_leste' },
+      { label: 'Menongue', lat: -14.6585, lon: 17.691, expected: 'cubango' },
+      { label: 'Cuito Cuanavale', lat: -15.1667, lon: 19.1667, expected: 'cuando' },
+      { label: 'Mavinga', lat: -15.79, lon: 20.36, expected: 'cuando' },
+    ];
+
+    for (const item of cases) {
+      const [sx, sy] = wgs84ToSvg(item.lat, item.lon);
+      expect(
+        isPointInProvincePolygon(sx, sy, item.expected),
+        `${item.label} -> (${sx}, ${sy}) esperado em ${item.expected}`
+      ).toBe(true);
+    }
   });
 
   it('garante integridade de MOCK_TERRITORIAL_UNITS sem termos PNAP', () => {
