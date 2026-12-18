@@ -230,7 +230,9 @@ import {
   planSubtreeReparent,
   resolveAndValidateUnitTopology,
 } from '../utils/unitTopology';
+import { ANGOLA_PROJECTED_PROVINCES } from '../data/angolaVectorMapData';
 import {
+  getProvinceBounds,
   isValidAngolaCoordinates,
   resolveUnitMapPositions,
   wgs84ToSvg,
@@ -749,6 +751,32 @@ describe('SINCRA — Mapa SVG, Projecção WGS84 e Dados de Teste', () => {
     expect(positions.get('unit-nac')?.source).toBe('GPS_VERIFIED');
     expect(positions.get('unit-luanda')?.source).toBe('GPS_PROVISIONAL');
     expect(positions.get('unit-cazenga')?.source).toBe('PROVINCE_ESTIMATE');
+  });
+
+  it('garante geometria poligonal fiel das 21 províncias (Lei n.º 14/24) alinhada a wgs84ToSvg', () => {
+    expect(ANGOLA_PROJECTED_PROVINCES).toHaveLength(21);
+    const ids = new Set(ANGOLA_PROJECTED_PROVINCES.map((p) => p.provinceId));
+    expect(ids.has('icolo_e_bengo')).toBe(true);
+    expect(ids.has('moxico_leste')).toBe(true);
+    expect(ids.has('cubango')).toBe(true);
+    expect(ids.has('cuando')).toBe(true);
+
+    for (const prov of ANGOLA_PROJECTED_PROVINCES) {
+      const vertices = prov.pathD.split(' L').length;
+      expect(vertices).toBeGreaterThanOrEqual(20);
+      const bounds = getProvinceBounds(prov.provinceId);
+      expect(bounds.minX).toBeGreaterThan(0);
+      expect(bounds.maxX).toBeLessThan(500);
+      expect(bounds.minY).toBeGreaterThan(0);
+      expect(bounds.maxY).toBeLessThan(550);
+    }
+
+    const [lx, ly] = wgs84ToSvg(-8.8383, 13.2344);
+    const luandaBounds = getProvinceBounds('luanda');
+    expect(lx).toBeGreaterThanOrEqual(luandaBounds.minX);
+    expect(lx).toBeLessThanOrEqual(luandaBounds.maxX);
+    expect(ly).toBeGreaterThanOrEqual(luandaBounds.minY);
+    expect(ly).toBeLessThanOrEqual(luandaBounds.maxY);
   });
 
   it('garante integridade de MOCK_TERRITORIAL_UNITS sem termos PNAP', () => {

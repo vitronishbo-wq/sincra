@@ -156,6 +156,8 @@ export function AngolaMap({
                   }
                   stroke={isSelected ? '#13294B' : allowed ? '#64748B' : '#CBD5E1'}
                   strokeWidth={isSelected ? 1.8 * markerScale : 0.9 * markerScale}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
                   opacity={allowed ? 1 : 0.55}
                 >
                   <title>

@@ -168,6 +168,7 @@ export function LoginPage({
   const [devPanel, setDevPanel] = useState<'central' | 'operational'>('central');
   const [devRole, setDevRole] = useState<RoleCode>('ADMIN_NACIONAL');
   const [devSubmitting, setDevSubmitting] = useState(false);
+  const [hoveredProvinceId, setHoveredProvinceId] = useState<string | null>(null);
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine
@@ -449,25 +450,69 @@ export function LoginPage({
               viewBox={ANGOLA_VIEWBOX}
               role="img"
               aria-label="Mapa territorial oficial das 21 províncias de Angola"
-              className="w-full h-auto drop-shadow-sm"
+              className="w-full h-auto drop-shadow-[0_10px_28px_rgba(2,6,23,0.55)] select-none"
             >
-              {ANGOLA_PROJECTED_PROVINCES.map((prov) => (
-                <path
-                  key={prov.provinceId}
-                  d={prov.pathD}
-                  fill={prov.isCapital ? '#1E3A6D' : '#112547'}
-                  stroke="#355891"
-                  strokeWidth={prov.isCapital ? '1.6' : '1.1'}
-                  strokeLinejoin="round"
-                />
-              ))}
+              {ANGOLA_PROJECTED_PROVINCES.map((prov) => {
+                const isHovered = hoveredProvinceId === prov.provinceId;
+                return (
+                  <g
+                    key={prov.provinceId}
+                    onMouseEnter={() => setHoveredProvinceId(prov.provinceId)}
+                    onMouseLeave={() =>
+                      setHoveredProvinceId((prev) => (prev === prov.provinceId ? null : prev))
+                    }
+                  >
+                    <path
+                      d={prov.pathD}
+                      fill={
+                        isHovered
+                          ? '#2563EB'
+                          : prov.isCapital
+                            ? '#214A87'
+                            : '#163563'
+                      }
+                      fillOpacity={isHovered ? 0.92 : prov.isCapital ? 0.95 : 0.88}
+                      stroke={isHovered ? '#F8FAFC' : prov.isCapital ? '#FACC15' : '#93C5FD'}
+                      strokeOpacity={isHovered ? 0.98 : prov.isCapital ? 0.9 : 0.58}
+                      strokeWidth={isHovered ? '1.6' : prov.isCapital ? '1.4' : '1.05'}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      className="transition-colors duration-150 cursor-pointer"
+                    >
+                      <title>{`${prov.name} (${prov.code}) · Capital: ${prov.capital}`}</title>
+                    </path>
+                    <text
+                      x={prov.center[0]}
+                      y={prov.center[1] + 2.2}
+                      textAnchor="middle"
+                      fontSize={prov.provinceId === 'luanda' ? 5.2 : 6.4}
+                      fontWeight={prov.isCapital || isHovered ? 700 : 600}
+                      fill={isHovered || prov.isCapital ? '#FFFFFF' : '#DBEAFE'}
+                      opacity={isHovered || prov.isCapital ? 0.95 : 0.72}
+                      pointerEvents="none"
+                    >
+                      {prov.code}
+                    </text>
+                  </g>
+                );
+              })}
               {ANGOLA_PROJECTED_PROVINCES.filter((p) => p.isCapital).map((cap) => (
-                <g key={cap.provinceId}>
-                  <circle cx={cap.center[0]} cy={cap.center[1]} r="5" fill="#FACC15" opacity="0.25" />
-                  <circle cx={cap.center[0]} cy={cap.center[1]} r="2.3" fill="#FACC15" />
+                <g key={`${cap.provinceId}-beacon`} pointerEvents="none">
+                  <circle cx={cap.center[0] - 4.5} cy={cap.center[1] - 5.5} r="4.5" fill="#FACC15" opacity="0.28" />
+                  <circle cx={cap.center[0] - 4.5} cy={cap.center[1] - 5.5} r="2" fill="#FACC15" />
                 </g>
               ))}
             </svg>
+            <div className="mt-2 text-center text-[11px] font-mono text-blue-200/80 h-4 truncate">
+              {(() => {
+                const active = hoveredProvinceId
+                  ? ANGOLA_PROJECTED_PROVINCES.find((p) => p.provinceId === hoveredProvinceId)
+                  : null;
+                return active
+                  ? `${active.name} (${active.code}) · Capital: ${active.capital}`
+                  : '21 Províncias · Divisão Administrativa (Lei n.º 14/24)';
+              })()}
+            </div>
           </div>
           <div className="mt-4 text-center max-w-md">
             <h1 className="font-display text-xl lg:text-2xl font-bold tracking-tight text-white text-balance">
