@@ -54,30 +54,32 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
       return () => {};
     }
 
-    const q = query(collection(services.db, 'provinces'), orderBy('name', 'asc'));
+    const q = collection(services.db, 'provinces');
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Province[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            code: String(data.code ?? '').toUpperCase(),
-            name: String(data.name ?? ''),
-            legacyName: String(data.legacyName ?? data.name ?? ''),
-            capital: String(data.capital ?? ''),
-            region: String(data.region ?? ''),
-            diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
-            origem: typeof data.origem === 'string' ? data.origem : undefined,
-            versao: typeof data.versao === 'string' ? data.versao : undefined,
-            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
-            estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Province[] = snapshot.docs
+          .map((d): Province => {
+            const data = d.data();
+            return {
+              id: d.id,
+              code: String(data.code ?? '').toUpperCase(),
+              name: String(data.name ?? ''),
+              legacyName: String(data.legacyName ?? data.name ?? ''),
+              capital: String(data.capital ?? ''),
+              region: String(data.region ?? ''),
+              diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+              origem: typeof data.origem === 'string' ? data.origem : undefined,
+              versao: typeof data.versao === 'string' ? data.versao : undefined,
+              dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
+              estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+              createdAt: timestampToIso(data.createdAt),
+              updatedAt: timestampToIso(data.updatedAt),
+              syncMeta: extractSyncMetadata(d),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
         cb.onData(items);
       },
       (error) => {
@@ -97,28 +99,30 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
       return () => {};
     }
 
-    const q = query(collection(services.db, 'municipalities'), orderBy('name', 'asc'));
+    const q = collection(services.db, 'municipalities');
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Municipality[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            provinceId: data.provinceId as ProvinceId,
-            name: String(data.name ?? ''),
-            isProvincialSeat: Boolean(data.isProvincialSeat),
-            diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
-            origem: typeof data.origem === 'string' ? data.origem : undefined,
-            versao: typeof data.versao === 'string' ? data.versao : undefined,
-            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
-            estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Municipality[] = snapshot.docs
+          .map((d): Municipality => {
+            const data = d.data();
+            return {
+              id: d.id,
+              provinceId: data.provinceId as ProvinceId,
+              name: String(data.name ?? ''),
+              isProvincialSeat: Boolean(data.isProvincialSeat),
+              diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+              origem: typeof data.origem === 'string' ? data.origem : undefined,
+              versao: typeof data.versao === 'string' ? data.versao : undefined,
+              dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
+              estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+              createdAt: timestampToIso(data.createdAt),
+              updatedAt: timestampToIso(data.updatedAt),
+              syncMeta: extractSyncMetadata(d),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
         cb.onData(items);
       },
       (error) => {
@@ -138,28 +142,30 @@ export const firestoreTerritorialCatalogRepository: ITerritorialCatalogRepositor
       return () => {};
     }
 
-    const q = query(collection(services.db, 'communes'), orderBy('name', 'asc'));
+    const q = collection(services.db, 'communes');
     return onSnapshot(
       q,
       { includeMetadataChanges: true },
       (snapshot) => {
-        const items: Commune[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            municipalityId: String(data.municipalityId ?? ''),
-            provinceId: data.provinceId as ProvinceId,
-            name: String(data.name ?? ''),
-            diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
-            origem: typeof data.origem === 'string' ? data.origem : undefined,
-            versao: typeof data.versao === 'string' ? data.versao : undefined,
-            dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
-            estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
-            createdAt: timestampToIso(data.createdAt),
-            updatedAt: timestampToIso(data.updatedAt),
-            syncMeta: extractSyncMetadata(d),
-          };
-        });
+        const items: Commune[] = snapshot.docs
+          .map((d): Commune => {
+            const data = d.data();
+            return {
+              id: d.id,
+              municipalityId: String(data.municipalityId ?? ''),
+              provinceId: data.provinceId as ProvinceId,
+              name: String(data.name ?? ''),
+              diplomaReferencia: String(data.diplomaReferencia ?? 'Lei n.º 14/24'),
+              origem: typeof data.origem === 'string' ? data.origem : undefined,
+              versao: typeof data.versao === 'string' ? data.versao : undefined,
+              dataImportacao: typeof data.dataImportacao === 'string' ? data.dataImportacao : undefined,
+              estado: data.estado === 'Inativo' ? 'Inativo' : 'Ativo',
+              createdAt: timestampToIso(data.createdAt),
+              updatedAt: timestampToIso(data.updatedAt),
+              syncMeta: extractSyncMetadata(d),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt'));
         cb.onData(items);
       },
       (error) => {

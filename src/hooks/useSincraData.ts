@@ -54,7 +54,6 @@ import {
 } from '../utils/permissions';
 import {
   buildTerritorialCatalogTelemetry,
-  isOfflineOrUnavailableError,
   isPermissionDeniedError,
   resolveCatalogResourceState,
   type TerritorialCatalogTelemetry,
@@ -144,10 +143,12 @@ export function useSincraData(
   const prevPendingMovementsRef = useRef<Map<string, Movement>>(new Map());
   const catalogFallbackLockedRef = useRef<{
     actorUid: string | null;
+    provinces: Error | null;
     municipalities: Error | null;
     communes: Error | null;
   }>({
     actorUid: null,
+    provinces: null,
     municipalities: null,
     communes: null,
   });
@@ -237,6 +238,12 @@ export function useSincraData(
       setContingencyEntries([]);
       prevPendingAssetIdsRef.current.clear();
       prevPendingMovementsRef.current.clear();
+      catalogFallbackLockedRef.current = {
+        actorUid: null,
+        provinces: null,
+        municipalities: null,
+        communes: null,
+      };
       permissionDeniedLatchRef.current = { actorUid: null, keys: new Set() };
       setLoading(false);
       return;
@@ -398,6 +405,7 @@ export function useSincraData(
     if (catalogFallbackLockedRef.current.actorUid !== actorUid) {
       catalogFallbackLockedRef.current = {
         actorUid,
+        provinces: null,
         municipalities: null,
         communes: null,
       };
@@ -407,7 +415,14 @@ export function useSincraData(
       (key: 'provinces' | 'municipalities' | 'communes') => (err: Error) => {
         if (!active) return;
         setCatalogErrors((prev) => ({ ...prev, [key]: err }));
-        logFirestoreErrorOnce(err);
+        if (key === 'provinces') {
+          if (isPermissionDeniedError(err)) {
+            catalogFallbackLockedRef.current.provinces = err;
+            setRawProvinces([]);
+          }
+          // Fallback silencioso imediato para OFFICIAL_PROVINCES_SEED sem banner de aviso nem erro de consola
+          return;
+        }
         if (key === 'municipalities' || key === 'communes') {
           if (isPermissionDeniedError(err)) {
             catalogFallbackLockedRef.current[key] = err;
@@ -420,25 +435,36 @@ export function useSincraData(
           // Fallback silencioso para seed local oficial sem banner vermelho bloqueante
           return;
         }
-        // Nunca mascarar 403 / permission-denied como offline
-        if (isPermissionDeniedError(err) || !isOfflineOrUnavailableError(err)) {
-          handleSubError(err);
-        }
       };
 
-    subscribeLatched(
-      'provinces',
-      (onErr) =>
-        repos.catalog.subscribeProvinces({
-          onData: (items) => {
-            if (!active) return;
-            setRawProvinces(items);
-            setCatalogErrors((prev) => (prev.provinces ? { ...prev, provinces: null } : prev));
-          },
-          onError: onErr,
-        }),
-      handleCatalogError('provinces')
-    );
+    if (catalogFallbackLockedRef.current.provinces) {
+      setRawProvinces([]);
+      setCatalogErrors((prev) => ({
+        ...prev,
+        provinces: catalogFallbackLockedRef.current.provinces,
+      }));
+    } else {
+      subscribeLatched(
+        'provinces',
+        (onErr) =>
+          repos.catalog.subscribeProvinces({
+            onData: (items) => {
+              if (!active) return;
+              setRawProvinces(items);
+              setCatalogErrors((prev) => (prev.provinces ? { ...prev, provinces: null } : prev));
+            },
+            onError: onErr,
+          }),
+        handleCatalogError('provinces'),
+        () => {
+          setRawProvinces([]);
+          setCatalogErrors((prev) => ({
+            ...prev,
+            provinces: catalogFallbackLockedRef.current.provinces ?? prev.provinces,
+          }));
+        }
+      );
+    }
 
     if (catalogFallbackLockedRef.current.municipalities) {
       setRawMunicipalities([]);
@@ -460,7 +486,15 @@ export function useSincraData(
             },
             onError: onErr,
           }),
-        handleCatalogError('municipalities')
+        handleCatalogError('municipalities'),
+        () => {
+          setRawMunicipalities([]);
+          setCatalogErrors((prev) => ({
+            ...prev,
+            municipalities:
+              catalogFallbackLockedRef.current.municipalities ?? prev.municipalities,
+          }));
+        }
       );
     }
 
@@ -482,7 +516,14 @@ export function useSincraData(
             },
             onError: onErr,
           }),
-        handleCatalogError('communes')
+        handleCatalogError('communes'),
+        () => {
+          setRawCommunes([]);
+          setCatalogErrors((prev) => ({
+            ...prev,
+            communes: catalogFallbackLockedRef.current.communes ?? prev.communes,
+          }));
+        }
       );
     }
 

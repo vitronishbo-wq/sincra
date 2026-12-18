@@ -5210,14 +5210,28 @@ describe('SINCRA — Estabilização Listeners/Rules, isProfileActiveForRules e 
     expect(connFallbackTelemetry.technicalErrorCode).toBe('CONNECTIVITY_ERROR');
   });
 
-  it('useSincraData ativa fallback silencioso em municipalities/communes sem banner vermelho e sem retry loop', () => {
+  it('useSincraData ativa fallback silencioso em provinces/municipalities/communes sem banner nem erro de consola e sem retry loop', () => {
     const useSincraDataSource = fs.readFileSync(
       path.resolve(process.cwd(), 'src/hooks/useSincraData.ts'),
       'utf8'
     );
+    const catalogRepoSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/repositories/firestore/territorialCatalogRepository.ts'),
+      'utf8'
+    );
     expect(useSincraDataSource).toContain('catalogFallbackLockedRef');
+    expect(useSincraDataSource).toContain("if (key === 'provinces')");
     expect(useSincraDataSource).toContain("if (key === 'municipalities' || key === 'communes')");
+    expect(useSincraDataSource).toContain('catalogFallbackLockedRef.current.provinces');
     expect(useSincraDataSource).toContain('logFirestoreErrorOnce(err)');
+    const catalogErrorBlock = useSincraDataSource.slice(
+      useSincraDataSource.indexOf('const handleCatalogError'),
+      useSincraDataSource.indexOf('if (catalogFallbackLockedRef.current.provinces)')
+    );
+    expect(catalogErrorBlock).not.toContain('handleSubError(err)');
+    expect(catalogErrorBlock).not.toContain('logFirestoreErrorOnce(err)');
+    expect(catalogRepoSource).toContain("collection(services.db, 'provinces')");
+    expect(catalogRepoSource).not.toContain("query(collection(services.db, 'provinces'), orderBy");
   });
 
   it('DashboardPage expõe atalho minimalista Verificar Porte / NIP em mobile acima da grelha 2x2 de KPIs e QuickVerifyModal abre consulta offline', () => {
